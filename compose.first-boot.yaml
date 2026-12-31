@@ -1,0 +1,52 @@
+# Loaded only by compose.install.yaml. Neither job runs during ordinary upgrades.
+x-job: &job
+  build: .
+  restart: "no"
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  mem_limit: 192m
+  cpus: 0.5
+  pids_limit: 48
+services:
+  prepare:
+    <<: *job
+    network_mode: none
+    user: "0:0"
+    cap_add: [CHOWN]
+    command: ["python", "-m", "src.prepare"]
+    volumes:
+      - ${DATA_ROOT:?use a new dedicated directory}/state:/init/state
+      - ${DATA_ROOT:?use a new dedicated directory}/shelfmark-config:/init/config
+      - ${DATA_ROOT:?use a new dedicated directory}/providers/pending:/init/pending
+      - ${DATA_ROOT:?use a new dedicated directory}/providers/approved:/init/approved
+      - ${DATA_ROOT:?use a new dedicated directory}/cwa-config:/init/cwa:ro
+      - ${DATA_ROOT:?use a new dedicated directory}/library:/init/library:ro
+      - ${DATA_ROOT:?use a new dedicated directory}/ingest:/init/ingest:ro
+      - ${DATA_ROOT:?use a new dedicated directory}/cwa-originals:/init/originals:ro
+  cwa:
+    depends_on:
+      prepare: {condition: service_completed_successfully}
+  shelfmark:
+    depends_on:
+      prepare: {condition: service_completed_successfully}
+  bridge:
+    depends_on:
+      prepare: {condition: service_completed_successfully}
+  provision:
+    <<: *job
+    networks: [catalog, sources]
+    user: "1000:1000"
+    command: ["python", "-m", "src.provision"]
+    environment:
+      INITIAL_CWA_PASSWORD: ${INITIAL_CWA_PASSWORD:?one-time admin password}
+      INITIAL_SHELF_PASSWORD: ${INITIAL_SHELF_PASSWORD:?one-time admin password}
+      LIBRARY_USERS: ${LIBRARY_USERS:?configure private credentials}
+      SHELFMARK_API_KEY: ${SHELFMARK_API_KEY:?set Shelfmark secret}
+    depends_on:
+      cwa: {condition: service_healthy}
+      shelfmark: {condition: service_healthy}
+      bridge: {condition: service_healthy}
+  edge:
+    depends_on:
+      provision: {condition: service_completed_successfully}

@@ -19,6 +19,15 @@ En un ensayo con carga sintética, capturar con `docker stats --no-stream` solo 
 
 La [guía de Compose de Coolify](https://coolify.io/docs/applications/builds/docker-compose) documenta las variables en rutas de montaje, los dominios por servicio, las redes y los chequeos desde Compose. Los [montajes persistentes](https://coolify.io/docs/core/persistent-storage/storage-mounts/overview) deben sobrevivir a un redeploy de prueba, incluido el catálogo y su cola.
 
+### Primer arranque automatizado en una instalación vacía
+
+Para una instalación nueva se puede realizar el alta inicial sin acceder al host. Mantener sin dominios el recurso, con previews y despliegues automáticos desactivados, hasta terminar el proceso.
+
+1. Asignar un directorio absoluto nuevo y exclusivo a `DATA_ROOT`. Usar [el formato de usuario](security.md) para un solo lector con ID 3, sin proveedores ni envíos compartidos. Elegir un nombre en minúsculas de entre 3 y 31 caracteres. Usar secretos aleatorios independientes de al menos 32 caracteres. Definir también `INITIAL_CWA_PASSWORD` e `INITIAL_SHELF_PASSWORD` como secretos literales solo de ejecución. Guardar las dos contraseñas en un gestor seguro.
+2. Seleccionar temporalmente [compose.install.yaml](../compose.install.yaml) como archivo Compose. El trabajo `prepare` comprueba ocho montajes vacíos antes de arrancar CWA y asigna los directorios de los servicios sin privilegios al UID 1000. El trabajo `provision` cambia la contraseña de fábrica, crea el administrador de Shelfmark y verifica el acceso privado del lector. Ambos administradores se llaman `admin`. El correo inicial del lector usa un dominio reservado. El lector puede leer y descargar. Las subidas se gestionan por el canal privado autorizado.
+3. Comprobar la salida exitosa de los dos trabajos y el estado de los cuatro servicios. Si el alta se interrumpe, conservar el contenido y revisar el paso fallido en privado. El instalador rechaza volúmenes con datos. No volver a usarlo en actualizaciones ni restauraciones.
+4. Volver a `/compose.yaml`, retirar las dos variables `INITIAL_*` del recurso y redeplegar con el mismo `DATA_ROOT`. Verificar que se han retirado los trabajos de instalación y que siguen funcionando las cuentas. Configurar el correo real desde la administración privada cuando sea necesario. Comprobar la copia de seguridad antes de importar libros.
+
 ## Publicación y comprobaciones
 
 Tras verificar el acceso y rotar las credenciales de fábrica, preparar el origen HTTPS y asignar en **Domains** exclusivamente a `edge` el destino `https://books.example.org:8080`. El sufijo es el puerto interno de recepción. La URL pública prevista es `https://books.example.org`. No asociar dominios a CWA, Shelfmark ni al bridge directamente. Confirmar que no existen dominios generados automáticamente para estos servicios.

@@ -1,0 +1,3 @@
+# Fresh private deployments only. Switch back to compose.yaml before publishing.
+include:
+  - path: [compose.yaml, compose.first-boot.yaml]
