@@ -28,10 +28,10 @@ services:
       CWA_WEB_WORKERS: "2"
       CWA_CALIBRE_PLUGIN_UPLOAD: "false"
     volumes:
-      - {type: bind, source: "${DATA_ROOT:-./.data}/cwa-config", target: /config, bind: {create_host_path: true}}
-      - {type: bind, source: "${DATA_ROOT:-./.data}/library", target: /calibre-library, bind: {create_host_path: true}}
-      - {type: bind, source: "${DATA_ROOT:-./.data}/ingest", target: /cwa-book-ingest, bind: {create_host_path: true}}
-      - {type: bind, source: "${DATA_ROOT:-./.data}/cwa-originals", target: /cwa-originals, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT}/cwa-config", target: /config, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT}/library", target: /calibre-library, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT}/ingest", target: /cwa-book-ingest, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT}/cwa-originals", target: /cwa-originals, bind: {create_host_path: true}}
     networks: [catalog]
     mem_limit: 3g
     cpus: 2
@@ -59,8 +59,8 @@ services:
       UMASK: "0077"
     user: "1000:1000"
     volumes:
-      - {type: bind, source: "${DATA_ROOT:-./.data}/shelfmark-config", target: /config, bind: {create_host_path: true}}
-      - {type: bind, source: "${DATA_ROOT:-./.data}/providers/pending", target: /books, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT}/shelfmark-config", target: /config, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT}/providers/pending", target: /books, bind: {create_host_path: true}}
     networks: [sources]
     mem_limit: 1500m
     cpus: 1
@@ -74,6 +74,8 @@ services:
     build: .
     user: "1000:1000"
     environment:
+      # Require the root separately. Coolify validates bind sources before interpolation.
+      DATA_ROOT: ${DATA_ROOT:?set a dedicated storage directory}
       LIBRARY_USERS: ${LIBRARY_USERS:?configure private credentials}
       PANEL_URL: ${PANEL_URL:?set private panel URL}
       SHELFMARK_API_KEY: ${SHELFMARK_API_KEY:?set Shelfmark secret}
@@ -89,8 +91,8 @@ services:
       MAX_BYTES: ${MAX_BYTES:-30000000}
       MCP_HOSTS: ${MCP_HOSTS:-bridge:8000}
     volumes:
-      - {type: bind, source: "${DATA_ROOT:-./.data}/state", target: /state, bind: {create_host_path: true}}
-      - {type: bind, source: "${DATA_ROOT:-./.data}/providers/approved", target: /approved, read_only: true, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT}/state", target: /state, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT}/providers/approved", target: /approved, read_only: true, bind: {create_host_path: true}}
     networks: [catalog, sources, delivery]
     mem_limit: 768m
     cpus: 1

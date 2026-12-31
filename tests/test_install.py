@@ -142,4 +142,18 @@ def test_coolify_expansion_preserves_bind_mounts(file, count):
     )
     mounts = [v for s in json.loads(raw)["services"].values() for v in s.get("volumes", [])]
     assert len(mounts) == count
-    assert all(v["type"] == "bind" and v["source"].startswith("${DATA_ROOT") for v in mounts)
+    assert all(v["type"] == "bind" and v["source"].startswith("${DATA_ROOT}/") for v in mounts)
+
+
+def test_missing_storage_root_fails_before_container_creation():
+    result = subprocess.run(
+        ["docker", "compose", "--env-file", os.devnull, "config", "-q"],
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": os.environ["HOME"],
+            "PANEL_URL": "https://panel.example.org",
+            **settings(),
+        },
+        capture_output=True,
+    )
+    assert result.returncode != 0 and b"DATA_ROOT" in result.stderr
