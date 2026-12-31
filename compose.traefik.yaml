@@ -1,0 +1,24 @@
+# Only the HTTP gateway joins the existing proxy network. Route names must be
+# unique across the host. Keep both deployment identifiers outside Git.
+services:
+  edge:
+    networks: [proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${PROXY_NETWORK:-coolify}"
+      - "traefik.http.services.${LIBRARY_ROUTE:?unique router}.loadbalancer.server.port=8080"
+      - "traefik.http.routers.${LIBRARY_ROUTE}.rule=Host(`${LIBRARY_DOMAIN:?dedicated host}`)"
+      - "traefik.http.routers.${LIBRARY_ROUTE}.entrypoints=https"
+      - "traefik.http.routers.${LIBRARY_ROUTE}.service=${LIBRARY_ROUTE}"
+      - "traefik.http.routers.${LIBRARY_ROUTE}.tls=true"
+      - "traefik.http.routers.${LIBRARY_ROUTE}.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-http.rule=Host(`${LIBRARY_DOMAIN}`)"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-http.entrypoints=http"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-http.service=${LIBRARY_ROUTE}"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-http.middlewares=${LIBRARY_ROUTE}-redirect"
+      - "traefik.http.middlewares.${LIBRARY_ROUTE}-redirect.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.${LIBRARY_ROUTE}-redirect.redirectscheme.permanent=true"
+networks:
+  proxy:
+    name: ${PROXY_NETWORK:-coolify}
+    external: true

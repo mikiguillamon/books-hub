@@ -28,10 +28,10 @@ services:
       CWA_WEB_WORKERS: "2"
       CWA_CALIBRE_PLUGIN_UPLOAD: "false"
     volumes:
-      - ${DATA_ROOT:-./.data}/cwa-config:/config
-      - ${DATA_ROOT:-./.data}/library:/calibre-library
-      - ${DATA_ROOT:-./.data}/ingest:/cwa-book-ingest
-      - ${DATA_ROOT:-./.data}/cwa-originals:/cwa-originals
+      - {type: bind, source: "${DATA_ROOT:-./.data}/cwa-config", target: /config, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:-./.data}/library", target: /calibre-library, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:-./.data}/ingest", target: /cwa-book-ingest, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:-./.data}/cwa-originals", target: /cwa-originals, bind: {create_host_path: true}}
     networks: [catalog]
     mem_limit: 3g
     cpus: 2
@@ -59,8 +59,8 @@ services:
       UMASK: "0077"
     user: "1000:1000"
     volumes:
-      - ${DATA_ROOT:-./.data}/shelfmark-config:/config
-      - ${DATA_ROOT:-./.data}/providers/pending:/books
+      - {type: bind, source: "${DATA_ROOT:-./.data}/shelfmark-config", target: /config, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:-./.data}/providers/pending", target: /books, bind: {create_host_path: true}}
     networks: [sources]
     mem_limit: 1500m
     cpus: 1
@@ -89,8 +89,8 @@ services:
       MAX_BYTES: ${MAX_BYTES:-30000000}
       MCP_HOSTS: ${MCP_HOSTS:-bridge:8000}
     volumes:
-      - ${DATA_ROOT:-./.data}/state:/state
-      - ${DATA_ROOT:-./.data}/providers/approved:/approved:ro
+      - {type: bind, source: "${DATA_ROOT:-./.data}/state", target: /state, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:-./.data}/providers/approved", target: /approved, read_only: true, bind: {create_host_path: true}}
     networks: [catalog, sources, delivery]
     mem_limit: 768m
     cpus: 1

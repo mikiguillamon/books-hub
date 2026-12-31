@@ -16,14 +16,14 @@ services:
     cap_add: [CHOWN]
     command: ["python", "-m", "src.prepare"]
     volumes:
-      - ${DATA_ROOT:?use a new dedicated directory}/state:/init/state
-      - ${DATA_ROOT:?use a new dedicated directory}/shelfmark-config:/init/config
-      - ${DATA_ROOT:?use a new dedicated directory}/providers/pending:/init/pending
-      - ${DATA_ROOT:?use a new dedicated directory}/providers/approved:/init/approved
-      - ${DATA_ROOT:?use a new dedicated directory}/cwa-config:/init/cwa:ro
-      - ${DATA_ROOT:?use a new dedicated directory}/library:/init/library:ro
-      - ${DATA_ROOT:?use a new dedicated directory}/ingest:/init/ingest:ro
-      - ${DATA_ROOT:?use a new dedicated directory}/cwa-originals:/init/originals:ro
+      - {type: bind, source: "${DATA_ROOT:?use a new dedicated directory}/state", target: /init/state, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:?use a new dedicated directory}/shelfmark-config", target: /init/config, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:?use a new dedicated directory}/providers/pending", target: /init/pending, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:?use a new dedicated directory}/providers/approved", target: /init/approved, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:?use a new dedicated directory}/cwa-config", target: /init/cwa, read_only: true, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:?use a new dedicated directory}/library", target: /init/library, read_only: true, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:?use a new dedicated directory}/ingest", target: /init/ingest, read_only: true, bind: {create_host_path: true}}
+      - {type: bind, source: "${DATA_ROOT:?use a new dedicated directory}/cwa-originals", target: /init/originals, read_only: true, bind: {create_host_path: true}}
   cwa:
     depends_on:
       prepare: {condition: service_completed_successfully}

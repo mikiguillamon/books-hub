@@ -1,0 +1,3 @@
+# Use only after the private installation. Requires Coolify raw Compose mode.
+include:
+  - path: [compose.yaml, compose.traefik.yaml]

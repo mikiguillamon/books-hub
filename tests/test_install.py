@@ -63,6 +63,8 @@ def test_prepare_refuses_incomplete_or_existing_storage(tmp_path, monkeypatch):
 
 
 def test_first_boot_is_separate_and_private():
+    synthetic = settings()
+
     def compose(file):
         return json.loads(
             subprocess.check_output(
@@ -77,11 +79,29 @@ def test_first_boot_is_separate_and_private():
                     "--format",
                     "json",
                 ],
-                env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **settings()},
+                env={
+                    "PATH": os.environ["PATH"],
+                    "HOME": os.environ["HOME"],
+                    "LIBRARY_ROUTE": "books-test",
+                    "LIBRARY_DOMAIN": "books.example.org",
+                    **synthetic,
+                },
             )
         )["services"]
 
     regular = compose("compose.yaml")
+    public = compose("compose.coolify.yaml")
+    assert set(public) == set(regular)
+    assert set(public["edge"]["networks"]) == {"proxy", "catalog", "ingress"}
+    labels = public["edge"]["labels"]
+    assert labels["traefik.http.routers.books-test.rule"] == "Host(`books.example.org`)"
+    assert labels["traefik.http.routers.books-test.tls"] == "true"
+    assert labels["traefik.http.services.books-test.loadbalancer.server.port"] == "8080"
+    for service in ("bridge", "cwa", "shelfmark"):
+        assert public[service] == regular[service]
+    assert all(
+        not service.get("ports") and not service.get("env_file") for service in public.values()
+    )
     first = compose("compose.install.yaml")
     assert set(first) - set(regular) == {"prepare", "provision"}
     assert not any(s.get("ports") for s in first.values())
@@ -96,3 +116,30 @@ def test_first_boot_is_separate_and_private():
             assert not any(
                 k.startswith("INITIAL_") for k in definition[service].get("environment", {})
             )
+
+
+@pytest.mark.parametrize(
+    ("file", "count"), [("compose.install.yaml", 16), ("compose.coolify.yaml", 8)]
+)
+def test_coolify_expansion_preserves_bind_mounts(file, count):
+    # Same options as Coolify ComposeIncludeFlattener, before runtime env resolution.
+    raw = subprocess.check_output(
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            os.devnull,
+            "-f",
+            file,
+            "config",
+            "--no-interpolate",
+            "--no-path-resolution",
+            "--no-normalize",
+            "--format",
+            "json",
+        ],
+        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+    )
+    mounts = [v for s in json.loads(raw)["services"].values() for v in s.get("volumes", [])]
+    assert len(mounts) == count
+    assert all(v["type"] == "bind" and v["source"].startswith("${DATA_ROOT") for v in mounts)
