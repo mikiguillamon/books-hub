@@ -84,6 +84,8 @@ def test_first_boot_is_separate_and_private():
                     "HOME": os.environ["HOME"],
                     "LIBRARY_ROUTE": "books-test",
                     "LIBRARY_DOMAIN": "books.example.org",
+                    "BACKUP_PASSPHRASE": "synthetic" * 5,
+                    "PANEL_TUNNEL_TOKEN": "synthetic-token",
                     **synthetic,
                 },
             )
@@ -91,6 +93,25 @@ def test_first_boot_is_separate_and_private():
 
     regular = compose("compose.yaml")
     public = compose("compose.coolify.yaml")
+    panel = compose("compose.panel.yaml")
+    assert set(panel) - set(public) == {"panel-tunnel"}
+    assert "books-mcp-read" not in panel
+    operations = compose("compose.operations.yaml")
+    backup = compose("compose.backup.yaml")
+    assert set(backup) == {"backup"}
+    assert set(operations) - set(public) == {"panel-tunnel", "books-mcp-read"}
+    for service, config in (operations | backup).items():
+        assert not config.get("ports") and not config.get("env_file")
+        assert ("proxy" in config["networks"]) == (service == "edge")
+        assert "intelligence" not in config["networks"]
+        assert ("TUNNEL_TOKEN" in config.get("environment", {})) == (service == "panel-tunnel")
+        assert ("RESTIC_PASSWORD" in config.get("environment", {})) == (service == "backup")
+    assert set(backup["backup"]["networks"]) == {"recovery"}
+    relay = operations["books-mcp-read"]
+    assert set(relay["networks"]) == {"panel"}
+    assert not relay.get("environment") and not relay.get("volumes")
+    assert set(operations["panel-tunnel"]["networks"]) == {"panel", "tunnel-egress"}
+    assert backup["backup"]["volumes"][0]["read_only"]
     assert set(public) == set(regular)
     assert set(public["edge"]["networks"]) == {"proxy", "catalog", "ingress"}
     labels = public["edge"]["labels"]
@@ -119,7 +140,14 @@ def test_first_boot_is_separate_and_private():
 
 
 @pytest.mark.parametrize(
-    ("file", "count"), [("compose.install.yaml", 16), ("compose.coolify.yaml", 8)]
+    ("file", "count"),
+    [
+        ("compose.install.yaml", 16),
+        ("compose.coolify.yaml", 8),
+        ("compose.operations.yaml", 8),
+        ("compose.panel.yaml", 8),
+        ("compose.backup.yaml", 2),
+    ],
 )
 def test_coolify_expansion_preserves_bind_mounts(file, count):
     # Same options as Coolify ComposeIncludeFlattener, before runtime env resolution.
@@ -142,7 +170,15 @@ def test_coolify_expansion_preserves_bind_mounts(file, count):
     )
     mounts = [v for s in json.loads(raw)["services"].values() for v in s.get("volumes", [])]
     assert len(mounts) == count
-    assert all(v["type"] == "bind" and v["source"].startswith("${DATA_ROOT}/") for v in mounts)
+    if file == "compose.backup.yaml":
+        by_target = {v["target"]: v for v in mounts}
+        assert by_target["/vault"]["type"] == "volume"
+        assert by_target["/vault"]["source"] == "vault"
+        assert by_target["/data"]["source"] == "${DATA_ROOT}"
+        assert by_target["/data"]["read_only"]
+        assert not by_target["/data"]["bind"].get("create_host_path", False)
+    else:
+        assert all(v["type"] == "bind" and v["source"].startswith("${DATA_ROOT}/") for v in mounts)
 
 
 def test_missing_storage_root_fails_before_container_creation():

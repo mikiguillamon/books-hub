@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-SERVICES = ("bridge", "edge", "cwa", "shelfmark")
+SERVICES = ("bridge", "edge", "cwa", "shelfmark", "mcp-relay", "panel-tunnel", "backup")
 FIELDS = ("Severity", "PkgName", "VulnerabilityID", "InstalledVersion", "FixedVersion")
 
 
@@ -38,9 +38,16 @@ def evaluate(data, sbom, service):
     if (
         data["ArtifactType"] != "container_image"
         or not re.fullmatch("sha256:[0-9a-f]{64}", image)
-        or family != ("debian" if service in {"cwa", "shelfmark"} else "alpine")
+        or family != ("debian" if service in {"cwa", "shelfmark", "panel-tunnel"} else "alpine")
         or not any(r.get("Class") == "os-pkgs" and r.get("Type") == family for r in results)
-        or (service != "edge" and not any(r.get("Type") == "python-pkg" for r in results))
+        or (
+            service in {"cwa", "shelfmark", "bridge"}
+            and not any(r.get("Type") == "python-pkg" for r in results)
+        )
+        or (
+            service in {"backup", "panel-tunnel"}
+            and not any(r.get("Type") == "gobinary" for r in results)
+        )
     ):
         raise ValueError(f"{service}: missing OS or language scan")
     if (

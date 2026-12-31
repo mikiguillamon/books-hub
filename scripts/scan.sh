@@ -1,5 +1,5 @@
 #!/bin/sh
-# Export the exact running images. Never give the scanner a Docker socket.
+# Export the running stack and the three private images. Never mount the Docker socket.
 set -eu
 cd "$(dirname "$0")/.."
 scanner='aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36'
@@ -32,9 +32,24 @@ scan_image() {
     docker run --rm --user "$user" -v "$work:/input:ro" -v "$root/cache:/cache" \
       "$scanner" image --no-progress --cache-dir /cache --input /input/image.tar "$@"
 }
-for service in bridge edge cwa shelfmark; do
-    container=$(docker compose ps -q "$service")
-    image=$(docker inspect -f '{{.Image}}' "$container")
+for service in bridge edge cwa shelfmark mcp-relay panel-tunnel backup; do
+    case "$service" in
+        mcp-relay) image=$(docker build -q --target mcp-read edge) ;;
+        backup) image=$(docker build -q backup) ;;
+        panel-tunnel)
+            # Extract the pinned runtime reference without resolving any private variables.
+            ref=$(docker compose --env-file /dev/null -f compose.operations.yaml config \
+                --no-interpolate --no-normalize --no-path-resolution --format json |
+                python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["panel-tunnel"]["image"])')
+            echo "$ref" | grep -Eq '^cloudflare/cloudflared:[0-9.]+@sha256:[0-9a-f]{64}$'
+            docker pull -q "$ref" >/dev/null
+            image=$(docker image inspect -f '{{.Id}}' "$ref")
+            ;;
+        *)
+            container=$(docker compose ps -q "$service")
+            image=$(docker inspect -f '{{.Image}}' "$container")
+            ;;
+    esac
     engine docker save -o "$work/image.tar" "$image"
     scan_image --format cyclonedx > ".audit/reports/$service.cdx.json"
     scan_image --scanners vuln --format json > ".audit/reports/$service.vuln.json"

@@ -7,7 +7,7 @@ updates:
     directory: /
     schedule: {interval: weekly}
   - package-ecosystem: docker
-    directories: ["/", "/edge", "/images/cwa", "/images/shelfmark"]
+    directories: ["/", "/edge", "/backup", "/images/cwa", "/images/shelfmark"]
     schedule: {interval: weekly}
   - package-ecosystem: docker-compose
     directory: /

@@ -50,6 +50,16 @@ def test_missing_evidence(evidence, missing):
         evaluate(data, sbom, "shelfmark")
 
 
+@pytest.mark.parametrize(("service", "family"), [("panel-tunnel", "debian"), ("backup", "alpine")])
+def test_static_go_binaries_require_a_language_scan(evidence, service, family):
+    data, sbom = evidence
+    data["Metadata"]["OS"]["Family"] = data["Results"][0]["Type"] = family
+    with pytest.raises(ValueError):
+        evaluate(data, sbom, service)
+    data["Results"][1]["Type"] = "gobinary"
+    assert not evaluate(data, sbom, service)["blocking"]
+
+
 def test_cwa_inventory_matches_security_delta():
     from pathlib import Path
 

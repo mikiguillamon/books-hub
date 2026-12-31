@@ -42,6 +42,7 @@ jobs:
           bunzip2 "$RUNNER_TEMP/recovery/restic.bz2"
           chmod 700 "$RUNNER_TEMP/recovery/restic"
           PATH="$RUNNER_TEMP/recovery:$PATH" make backup-check
+          PATH="$RUNNER_TEMP/recovery:$PATH" uv run --frozen pytest -q tests/test_online_backup.py
       - name: Exercise local Docker interfaces
         run: |
           sudo chown 1000:1000 .data/{cwa-config,cwa-originals,library,ingest,shelfmark-config,providers/approved,providers/pending,state}

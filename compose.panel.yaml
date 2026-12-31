@@ -1,0 +1,3 @@
+# Private panel without an attached gateway.
+include:
+  - path: [compose.yaml, compose.traefik.yaml, compose.private.yaml]

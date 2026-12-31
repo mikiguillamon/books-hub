@@ -2,7 +2,7 @@
 
 Catálogo privado en Calibre-Web Automated, solicitudes en Shelfmark y un servicio de integración para importar, aprobar y enviar libros a Kindle. El catálogo sigue siendo utilizable si un proveedor externo deja de responder.
 
-**Estado** · Probado en Linux ARM64 con datos sintéticos. Consulta los [resultados y límites](docs/acceptance.md), el [análisis de vulnerabilidades](docs/risk.md) y el [despliegue automático con Coolify](docs/infra.md). Solo el catálogo está diseñado para exponerse por HTTPS. El panel, el servicio MCP y Shelfmark requieren acceso privado.
+**Estado** · Probado en Linux ARM64 con datos sintéticos. Consulta los [resultados y límites](docs/acceptance.md), el [análisis de vulnerabilidades](docs/risk.md) y el [despliegue automático con Coolify](docs/infra.md). El catálogo admite HTTPS y el panel exige acceso privado. El MCP de lectura admite un dominio HTTPS separado con autenticación individual. Shelfmark permanece interno.
 
 ## Arranque local
 

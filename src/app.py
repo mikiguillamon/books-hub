@@ -72,6 +72,9 @@ class Guard:
             identity = self.keys.get(auth[7:])
             if not identity or identity[1] == "panel":
                 return await deny(401)
+            # The private relay overwrites this flag. It can only narrow access.
+            if headers.get("x-library-read-only") and identity[1] != "read":
+                return await deny(403)
             scope["library_identity"] = identity
         elif path not in ("/health", "/metrics", "/control"):
             return await deny(404)

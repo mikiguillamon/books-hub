@@ -1,0 +1,3 @@
+# Catalog and private integrations. Deploy compose.backup.yaml as a separate application.
+include:
+  - path: [compose.yaml, compose.traefik.yaml, compose.private.yaml, compose.gateway.yaml]

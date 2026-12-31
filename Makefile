@@ -12,14 +12,15 @@ dev: check-dev
 test:
 	uv run --frozen pytest -q
 lint:
-	uv run --frozen ruff check src scripts tests
-	uv run --frozen ruff format --check src scripts tests
+	uv run --frozen ruff check src scripts tests backup
+	uv run --frozen ruff format --check src scripts tests backup
 	docker compose config -q
 	$(DEV) config -q
 live: check-dev
 	mkdir -p .audit
 	$(PY) -m tests.live_cwa --corpus
 	uv run --frozen python -m tests.live_edge
+	uv run --frozen python -m tests.live_private
 	$(PY) -m tests.live_mcp
 	$(PY) -m tests.live_delivery
 	uv run --frozen python -m tests.live_shelfmark

@@ -28,9 +28,13 @@ El [delta](../../images/cwa/security.in) se instala sobre el intérprete de la i
 
 El conector de Google Drive queda fuera de esta instalación local. [PyDrive2 1.21.3](https://pypi.org/pypi/PyDrive2/1.21.3/json) impide las versiones corregidas de cryptography y pyOpenSSL. Se elimina el paquete y su declaración obligatoria exacta en la imagen. Si el manifiesto cambia, falla la construcción para forzar revisión. [CWA maneja la ausencia del conector](https://github.com/crocodilestick/Calibre-Web-Automated/blob/v5.0.0/cps/gdriveutils.py). No migrar configuraciones que dependan de Google Drive a esta variante. No se han certificado los complementos opcionales ni la lectura de CB7 con la nueva API de py7zr.
 
+## Operación
+
+En [backup](../../backup/Dockerfile) se construye restic 0.20.0 con Go 1.27.5, hashes de módulo y actualización de las dependencias de x/net. Los seis bloqueos del binario inicial desaparecieron en ARM64. Mantener el chequeo de módulos, la licencia, Trivy y el ensayo de restauración. El túnel usa la imagen oficial por digest. La variante MCP reutiliza la base sin privilegios del proxy y un archivo de configuración independiente.
+
 ## Actualizar y retirar la capa
 
-1. Revisar las publicaciones estables, digests, restricciones y avisos. Dependabot vigila los cuatro contextos Docker. Para cada nueva base probar primero la oficial en aislamiento y comparar el inventario.
+1. Revisar las publicaciones estables, digests, restricciones y avisos. Dependabot vigila los contextos Docker. Para cada nueva base probar primero la oficial en aislamiento y comparar el inventario.
 2. Actualizar solo las entradas necesarias de `images/cwa/security.in`. Regenerar el archivo de hashes desde la raíz con el comando siguiente y revisar el cambio de paquetes y procedencia.
 
    ```sh

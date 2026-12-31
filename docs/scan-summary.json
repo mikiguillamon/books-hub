@@ -3,22 +3,22 @@
   "platform": "linux/arm64",
   "images": {
     "bridge": {
-      "image_id": "sha256:36ac6bb1583d536cf51e2feeb6777a39960c36fb787e84c2313c10ca6e82c09d",
-      "scanned_at": "2026-12-31T21:58:01.232285462Z",
+      "image_id": "sha256:b3cdb25af38936371411ff21c7bd166774f76fc2d67f9383eed66997d3b090ca",
+      "scanned_at": "2026-12-31T23:22:51.582393136Z",
       "counts": {},
       "high_ids": [],
       "blocking": []
     },
     "edge": {
       "image_id": "sha256:eceda75d9418543ad88d7ec59b5f7516d085df08b221cc0abcc2e85173e38629",
-      "scanned_at": "2026-12-31T21:58:02.046178707Z",
+      "scanned_at": "2026-12-31T23:22:52.588280453Z",
       "counts": {},
       "high_ids": [],
       "blocking": []
     },
     "cwa": {
       "image_id": "sha256:e5cdad41e0521e26313f085029dc77c5933da98c300a2df5d214793b4e202688",
-      "scanned_at": "2026-12-31T21:58:06.967471026Z",
+      "scanned_at": "2026-12-31T23:22:58.763015128Z",
       "counts": {
         "LOW": 249,
         "HIGH": 94,
@@ -71,7 +71,7 @@
     },
     "shelfmark": {
       "image_id": "sha256:2d02f72b108904d2ec485fcd7e0b401b677cf8d2f71cbbf5bbf16a081f9054bd",
-      "scanned_at": "2026-12-31T21:58:08.405114775Z",
+      "scanned_at": "2026-12-31T23:23:00.631930685Z",
       "counts": {
         "LOW": 107,
         "HIGH": 52,
@@ -97,6 +97,33 @@
         "CVE-2026-91094",
         "CVE-2026-9538"
       ],
+      "blocking": []
+    },
+    "mcp-relay": {
+      "image_id": "sha256:b0c7e245f6b367dd8a629323059c303b6c35aeacdba1a4e6c5cf630970e44b00",
+      "scanned_at": "2026-12-31T23:23:01.937676052Z",
+      "counts": {},
+      "high_ids": [],
+      "blocking": []
+    },
+    "panel-tunnel": {
+      "image_id": "sha256:e859653c56049aca515eea5fbc6ca5a2166f9ee90d10d8ecc0add87fc9511221",
+      "scanned_at": "2026-12-31T23:23:09.765177222Z",
+      "counts": {
+        "HIGH": 1,
+        "MEDIUM": 9,
+        "LOW": 9
+      },
+      "high_ids": [
+        "CVE-2026-146838"
+      ],
+      "blocking": []
+    },
+    "backup": {
+      "image_id": "sha256:ac31096e37a5ded7e75b0ce3febad221659d3c1c3f471c0d58aee3a682e6f2c1",
+      "scanned_at": "2026-12-31T23:23:11.422038361Z",
+      "counts": {},
+      "high_ids": [],
       "blocking": []
     }
   }
