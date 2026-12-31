@@ -1,0 +1,11 @@
+# Only the delta over the /lsiopy interpreter in the pinned CWA image.
+bleach==6.4.0
+cryptography==51.0.1
+curl-cffi==0.18.0
+httplib2==0.32.1
+py7zr==1.1.5
+pycryptodome==4.8.1
+pyopenssl==26.5.1
+pyppmd==1.3.3
+requests==2.34.2
+tornado==6.6.2

@@ -1,0 +1,207 @@
+import logging
+import random
+import threading
+import time
+
+from src.providers import ProviderError
+
+from .cwa import CWAError
+from .ingest import InvalidBook, digest, store, validate
+from .ledger import Problem, job, now, require, transition
+from .service import claim, device, matches
+from .verification import challenge
+
+
+class Worker:
+    def __init__(self, library):
+        self.lib = library
+        self.ledger = library.ledger
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.run, name="library-queue", daemon=True)
+        self.heartbeat = time.monotonic()
+        self.ready = lambda: True
+
+    def run(self):
+        while not self.stop.is_set():
+            try:
+                self.heartbeat = time.monotonic()
+                if not self.ready() or not self.tick():
+                    self.stop.wait(1)
+            except Exception:
+                logging.error("worker_tick_failed")
+                self.stop.wait(5)
+
+    def finish(self, j, state, error=None, delay=0):
+        with self.ledger.tx() as db:
+            transition(db, j, state, error, delay)
+
+    def tick(self):
+        with self.ledger.tx() as db:
+            db.execute(
+                "UPDATE jobs SET state='cancelled',error='expired' WHERE state IN ('approval','awaiting_upload') AND created<=?",
+                (now() - 900,),
+            )
+            row = db.execute(
+                """SELECT owner,id FROM jobs WHERE state IN ('queued','processing')
+               AND due<=? ORDER BY due,created,rowid LIMIT 1""",
+                (now(),),
+            ).fetchone()
+            if not row:
+                return False
+            j = job(db, *row)
+            # Processing is replayable only until a durable remote side-effect boundary.
+            folder = (
+                j["kind"] == "import" and "result_id" in j["data"] and "staged" not in j["data"]
+            )
+            if not folder:
+                transition(db, j, "processing")
+        owner = j["owner"]
+        try:
+            require(owner in self.lib.clients, "identity_disabled")
+            if folder:
+                filename, data = self.lib.catalog(owner).acquire(j["data"]["result_id"])
+                self.lib.receive(owner, j["id"], filename, data, folder=True)
+            elif j["kind"] == "import":
+                self.ingest(j)
+            elif j["kind"] == "send":
+                self.deliver(j)
+            else:
+                self.mutate(j)
+        except Exception as exc:
+            with self.ledger.tx() as db:
+                current = job(db, owner, j["id"])
+                if current["state"] in (
+                    "queued",
+                    "receiving",
+                    "processing",
+                    "submitting",
+                    "mutating",
+                    "sending",
+                ):
+                    expected = isinstance(exc, (CWAError, ProviderError, Problem, InvalidBook))
+                    error = exc.code if expected else "internal_error"
+                    ambiguous = current["state"] in ("sending", "submitting", "mutating")
+                    if isinstance(exc, CWAError) and exc.status in (400, 401, 403, 404, 413, 429):
+                        ambiguous = False
+                    if isinstance(exc, ProviderError) and exc.code != "provider_uncertain":
+                        ambiguous = False
+                    if not expected:
+                        logging.error("job_failure id=%s type=%s", j["id"], type(exc).__name__)
+                    if (
+                        current["state"] == "processing"
+                        and "remote" in current["data"]
+                        and now() - current["created"] < 86400
+                        and isinstance(exc, CWAError)
+                        and exc.status >= 500
+                    ):
+                        transition(db, current, "processing", error, delay=30)
+                    else:
+                        transition(db, current, "uncertain" if ambiguous else "failed", error)
+        return True
+
+    def ingest(self, j):
+        owner, d = j["owner"], j["data"]
+        client = self.lib.clients[owner]
+        if "remote" not in d:
+            path = self.ledger.root / "staging" / (d["staged"] + "." + d["format"])
+            require(digest(path.read_bytes()) == d["staged"], "storage_integrity")
+            self.finish(j, "submitting")
+            d["remote"] = client.upload(path, d["library_id"])
+            return self.finish(j, "processing", delay=3)
+        result = client.upload_status(d["remote"])
+        state = result["state"]
+        if state in ("queued", "importing", "held", "asked"):
+            if now() - j["created"] >= 23 * 3600:
+                return self.finish(j, "review", "ingest_timeout")
+            return self.finish(j, "processing", delay=10 if state in ("held", "asked") else 3)
+        if state != "done" or not result["book_id"]:
+            return self.finish(
+                j,
+                "review" if state in ("duplicate", "unknown", "done") else "failed",
+                "cwa_" + state,
+            )
+        book = client.get_book(result["book_id"])
+        d["book_id"] = book["id"]
+        if d["library_id"] not in book["library_ids"] or not book["title"] or not book["authors"]:
+            return self.finish(j, "review", "check_metadata")
+        if d["format"] not in ("pdf", "cbz") and "EPUB" not in book["formats"]:
+            return self.finish(j, "review", "conversion_required")
+        d["delivery_ids"] = self.lib.automations(owner, j, book)
+        self.finish(j, "ready")
+
+    def deliver(self, j):
+        owner, d = j["owner"], j["data"]
+        require(self.lib.mailer.enabled, "delivery_disabled")
+        client = self.lib.clients[owner]
+        if d["test"]:
+            d["challenge"], content = challenge()
+            fmt = "epub"
+            checksum = digest(content)
+        else:
+            book = client.get_book(d["book_id"])
+            require(self.lib.can_send(owner, book), "distribution_denied")
+            require(book["last_modified"] == d["version"], "version_changed")
+            fmt = "epub" if "EPUB" in book["formats"] else "pdf"
+            require(fmt.upper() in book["formats"], "unsupported_format")
+            content = validate(
+                client.download(book["id"], fmt.upper(), self.lib.limit), fmt, self.lib.limit
+            )
+            checksum = digest(content)
+            require(d.get("sha256", checksum) == checksum, "version_changed")
+            store(self.ledger.root, "versions", content, fmt)
+        d.update(sha256=checksum, format=fmt)
+        with self.ledger.tx() as db:
+            target = device(db, owner, d["device_id"], verified=not d["test"])
+            require(not d["test"] or not target["verified"])
+            if d["rule"]:
+                rule = db.execute(
+                    "SELECT * FROM rules WHERE owner=? AND id=? AND device=? AND active=1",
+                    (owner, d["rule"], target["id"]),
+                ).fetchone()
+                require(rule and matches(rule, d["source"], book), "rule_disabled")
+            # An account normally needs just one archived copy, even with overlapping rules.
+            token = f"{target['account']}/{checksum}"
+            if not d["reason"] and not d["test"] and not claim(db, j, "delivery", token):
+                return
+            j["attempts"] += 1
+            transition(db, j, "sending")
+        status = self.lib.mailer.send(target["address"], d["message_id"], fmt, content)
+        if status == "smtp_accepted":
+            self.finish(j, "smtp_accepted")
+        elif status == "uncertain":
+            self.finish(j, "uncertain", "smtp_uncertain")
+        elif status == "transient" and j["attempts"] < 4:
+            self.finish(
+                j,
+                "queued",
+                "smtp_transient",
+                delay=30 * 2 ** (j["attempts"] - 1) + random.randint(1, 15),
+            )
+        else:
+            self.finish(j, "failed", "smtp_" + status)
+
+    def mutate(self, j):
+        owner, d = j["owner"], j["data"]
+        client = self.lib.clients[owner]
+        if d.get("book_id"):
+            book = client.get_book(d["book_id"])
+            require(
+                book["last_modified"] == d["version"] and book["title"] == d["title"],
+                "version_changed",
+            )
+            if j["kind"] in ("delete", "metadata"):
+                own = {
+                    x["id"] for x in client.libraries() if x["kind"] == "own" and x["is_private"]
+                }
+                require(book["library_ids"] and set(book["library_ids"]) <= own, "private_only")
+        self.finish(j, "mutating")
+        if j["kind"] == "request":
+            result = self.lib.catalog(owner).request(d["result_id"])
+            d.update(remote=result["job_id"], request_status=result["status"])
+        elif j["kind"] == "delete":
+            client.delete_book(d["book_id"])
+        elif j["kind"] == "metadata":
+            client.update_metadata(d["book_id"], d["changes"])
+        else:
+            client.manage_shelves(d["action"], d.get("shelf_id"), d.get("book_id"), d.get("name"))
+        self.finish(j, "ready")

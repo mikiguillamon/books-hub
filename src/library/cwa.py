@@ -1,0 +1,361 @@
+"""Small, user-bound client for Calibre-Web Automated v5.0.0.
+
+Each instance owns one session. Never use an administrator session to serve readers.
+Policy and approval decisions belong to the caller. CWA enforces its own ACLs too.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from threading import RLock
+
+import httpx
+
+_API = "/api/v1"
+_UPLOAD_STATES = {
+    "queued",
+    "importing",
+    "failed",
+    "done",
+    "duplicate",
+    "held",
+    "asked",
+    "denied",
+    "removed",
+}
+_FIELDS = {"title", "authors", "tags", "languages", "publisher", "pubdate"}
+
+
+class CWAError(RuntimeError):
+    """Stable public code only. Upstream bodies, paths and filenames may be sensitive."""
+
+    def __init__(self, code: str, status: int = 502):
+        self.code = code
+        self.status = status
+        super().__init__(code)
+
+
+def _positive(value: int) -> int:
+    if type(value) is not int or value < 1:
+        raise CWAError("invalid_id", 400)
+    return value
+
+
+def _paging(page: int, per_page: int) -> dict:
+    return {"page": _positive(page), "per_page": min(_positive(per_page), 200)}
+
+
+def _book(row: dict, *, detail: bool = False) -> dict:
+    # Detail and list serializers deliberately differ in v5.
+    book = {
+        "id": row["id"],
+        "title": row["title"],
+        "authors": [a["name"] for a in row["authors"]] if detail else row["authors"],
+        "formats": [(f["format"] if detail else f).upper() for f in row["formats"]],
+        "last_modified": row.get("last_modified"),
+    }
+    if detail:
+        languages = [lang["id"] for lang in row["languages"]]
+        book.update(
+            languages=languages,
+            language=languages[0] if languages else "",
+            library_ids=[lib["id"] for lib in row["in_libraries"]],
+            shelf_ids=row["shelf_ids"],
+            tags=[tag["name"] for tag in row["tags"]],
+            isbn=next((i["val"] for i in row["identifiers"] if i["type"].lower() == "isbn"), ""),
+        )
+    return book
+
+
+def _catalog(me: dict) -> list[dict]:
+    # library_targets may include *invisible* libraries to which offers can be made.
+    # Only use targets to narrow the user's visible choices. Never return their names.
+    targets = {
+        target["id"]
+        for target in me["library_targets"]
+        if target["kind"] in {"own", "shared"} and target["can_change"] and not target["asks"]
+    }
+    visible = list(me["libraries"])
+    if not visible and me["is_child"]:
+        # CWA suppresses the selector when a limited account only has its own library.
+        visible = [lib for lib in me["library_targets"] if lib["kind"] == "own"]
+    return [
+        {
+            "id": lib["id"],
+            "name": lib["name"],
+            "kind": lib["kind"],
+            "is_private": lib["is_private"],
+            "can_upload": me["role"]["upload"] and lib["id"] in targets,
+        }
+        for lib in visible
+    ]
+
+
+def _check(response: httpx.Response) -> None:
+    if response.is_success:
+        return
+    status = response.status_code
+    code = {
+        400: "cwa_invalid_request",
+        401: "cwa_auth",
+        403: "cwa_forbidden",
+        404: "cwa_not_found",
+        409: "cwa_conflict",
+        413: "cwa_too_large",
+        429: "cwa_rate_limited",
+    }.get(status, "cwa_unavailable")
+    raise CWAError(code, status if 400 <= status < 500 else 502)
+
+
+class CWA:
+    def __init__(
+        self,
+        url: str,
+        username: str,
+        password: str,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        timeout: float = 30,
+        expected_user_id: int | None = None,
+    ):
+        base = httpx.URL(url)
+        if (
+            base.scheme not in {"https", "http"}
+            or not base.host
+            or base.userinfo
+            or base.query
+            or base.fragment
+        ):
+            raise CWAError("cwa_config", 500)
+        if not username or not password:
+            raise CWAError("cwa_config", 500)
+        self._user = username
+        self._password = password
+        self._user_id = _positive(expected_user_id) if expected_user_id is not None else None
+        self._lock = RLock()
+        self._client = httpx.Client(
+            base_url=base,
+            timeout=timeout,
+            transport=transport,
+            follow_redirects=False,
+            trust_env=False,
+            headers={"Accept-Encoding": "identity"},
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._client.close()
+
+    def _json(self, method: str, path: str, **kwargs) -> dict:
+        if method != "GET":
+            # Fetch a fresh token before every mutation. Never replay a mutation on error.
+            token = self._json("GET", "/auth/csrf")["csrf_token"]
+            if not token:
+                raise CWAError("cwa_csrf")
+            kwargs["headers"] = {"X-CSRFToken": token}
+        response = self._client.request(method, _API + path, **kwargs)
+        _check(response)
+        if response.status_code == 204:
+            return {}
+        data = response.json()
+        if not isinstance(data, dict):
+            raise CWAError("cwa_protocol")
+        return data
+
+    @contextmanager
+    def _session(self) -> Iterator[dict]:
+        """Keep identity, CSRF and cookies together throughout one operation."""
+        with self._lock:
+            try:
+                me = None
+                if self._client.cookies:
+                    try:
+                        me = self._json("GET", "/auth/me")
+                    except CWAError as exc:
+                        if exc.status != 401:
+                            raise
+                if not me or me.get("anonymous"):
+                    self._client.cookies.clear()
+                    self._json(
+                        "POST",
+                        "/auth/login",
+                        json={
+                            "username": self._user,
+                            "password": self._password,
+                            "remember": False,
+                        },
+                    )
+                    me = self._json("GET", "/auth/me")
+                if (
+                    me["anonymous"]
+                    or me["name"].casefold() != self._user.casefold()
+                    or (self._user_id is not None and me["id"] != self._user_id)
+                ):
+                    self._client.cookies.clear()
+                    raise CWAError("cwa_identity", 403)
+                self._user_id = me["id"]
+                yield me
+            except httpx.TimeoutException:
+                raise CWAError("cwa_timeout", 504) from None
+            except httpx.HTTPError:
+                raise CWAError("cwa_unavailable") from None
+            except KeyError, ValueError, TypeError, AttributeError, IndexError:
+                raise CWAError("cwa_protocol") from None
+
+    def libraries(self) -> list[dict]:
+        with self._session() as me:
+            return _catalog(me)
+
+    def search(
+        self,
+        query: str,
+        page: int = 1,
+        per_page: int = 20,
+        library_id: int | None = None,
+    ) -> dict:
+        with self._session() as me:
+            selected = "all"
+            if library_id is not None:
+                # CWA silently falls back to the default on an invalid selector.
+                if _positive(library_id) not in {lib["id"] for lib in _catalog(me)}:
+                    raise CWAError("cwa_forbidden", 403)
+                selected = str(library_id)
+            params = _paging(page, per_page)
+            if query.strip():
+                params["q"] = query
+            data = self._json(
+                "GET",
+                "/search" if "q" in params else "/books",
+                params=params,
+                headers={"X-CWA-Library": selected},
+            )
+            return {
+                "items": [_book(row) for row in data["items"]],
+                **{k: data[k] for k in ("page", "per_page", "total", "pages")},
+            }
+
+    def get_book(self, book_id: int) -> dict:
+        with self._session():
+            return _book(self._json("GET", f"/books/{_positive(book_id)}"), detail=True)
+
+    def _require_single_sender(self) -> None:
+        # A profile can change while the bridge is running. Do not cache this setting.
+        profile = self._json("GET", "/auth/me/profile")["profile"]
+        if profile["auto_send_enabled"] is not False:
+            raise CWAError("cwa_native_delivery", 403)
+
+    def upload(self, path: str | Path, library_id: int) -> str:
+        """Only for files already validated and staged by the importer."""
+        with self._session() as me:
+            if _positive(library_id) not in {
+                lib["id"] for lib in _catalog(me) if lib["can_upload"]
+            }:
+                raise CWAError("cwa_forbidden", 403)
+            self._require_single_sender()
+            source = Path(path)
+            with source.open("rb") as stream:
+                data = self._json(
+                    "POST",
+                    "/upload",
+                    files={"file": (source.name, stream)},
+                    data={"libraries": str(library_id)},
+                )
+            if data["status"] != "queued_for_ingest" or len(data["ids"]) != 1 or not data["ids"][0]:
+                raise CWAError("cwa_protocol")
+            return data["ids"][0]
+
+    def upload_status(self, upload_id: str) -> dict:
+        with self._session():
+            for row in self._json("GET", "/uploads")["items"]:
+                if row["id"] == upload_id and row["state"] in _UPLOAD_STATES:
+                    return {"state": row["state"], "book_id": (row.get("book") or {}).get("id")}
+            # This endpoint is a recent history, not a durable queue.
+            return {"state": "unknown", "book_id": None}
+
+    def download(self, book_id: int, fmt: str, max_bytes: int) -> bytes:
+        fmt = fmt.upper()
+        if fmt not in {"EPUB", "PDF"} or max_bytes < 1:
+            raise CWAError("invalid_download", 400)
+        with self._session() as me:
+            if not me["role"]["download"]:
+                raise CWAError("cwa_forbidden", 403)
+            self._require_single_sender()
+            path = f"/download/{_positive(book_id)}/{fmt.lower()}"
+            with self._client.stream("GET", path) as response:
+                _check(response)
+                if int(response.headers.get("content-length", 0)) > max_bytes:
+                    raise CWAError("cwa_too_large", 413)
+                if response.headers.get("content-encoding", "identity") != "identity":
+                    raise CWAError("cwa_protocol")
+                buf = bytearray()
+                for chunk in response.iter_bytes(chunk_size=65536):
+                    if len(buf) + len(chunk) > max_bytes:
+                        raise CWAError("cwa_too_large", 413)
+                    buf.extend(chunk)
+                if not buf.startswith(b"PK\x03\x04" if fmt == "EPUB" else b"%PDF-"):
+                    raise CWAError("cwa_invalid_document")
+                return bytes(buf)
+
+    def _private_shelves(self) -> list[dict]:
+        return [
+            {k: row[k] for k in ("id", "name", "count")}
+            for row in self._json("GET", "/shelves")["items"]
+            if row["is_owner"] and not row["is_public"]
+        ]
+
+    def shelves(self) -> list[dict]:
+        with self._session():
+            return self._private_shelves()
+
+    def manage_shelves(
+        self,
+        action: str,
+        shelf_id: int | None = None,
+        book_id: int | None = None,
+        name: str | None = None,
+    ) -> dict:
+        with self._session():
+            if action == "list":
+                return {"items": self._private_shelves()}
+            if action == "create" and name and name.strip():
+                row = self._json("POST", "/shelves", json={"name": name, "is_public": False})
+                return {k: row[k] for k in ("id", "name", "count")}
+            if action not in {"add", "remove"} or not shelf_id or not book_id:
+                raise CWAError("invalid_shelf_action", 400)
+            if _positive(shelf_id) not in {s["id"] for s in self._private_shelves()}:
+                raise CWAError("cwa_forbidden", 403)
+            path = f"/shelves/{shelf_id}/books"
+            if action == "add":
+                data = self._json("POST", path, json={"book_ids": [_positive(book_id)]})
+                result = data["results"][0]["status"]
+                if result not in {"added", "already_present"}:
+                    raise CWAError("cwa_not_found", 404)
+            else:
+                self._json("DELETE", f"{path}/{_positive(book_id)}")
+                result = "removed"
+            return {"shelf_id": shelf_id, "book_id": book_id, "status": result}
+
+    def update_metadata(self, book_id: int, changes: dict) -> dict:
+        if not changes or changes.keys() - _FIELDS:
+            raise CWAError("invalid_metadata", 400)
+        with self._session() as me:
+            if not (me["role"]["edit"] or me["role"]["admin"]):
+                raise CWAError("cwa_forbidden", 403)
+            data = self._json("PATCH", f"/books/{_positive(book_id)}", json=changes)
+            return _book(data, detail=True)
+
+    def delete_book(self, book_id: int) -> dict:
+        """Irreversible for all readers. Caller must first verify human approval."""
+        with self._session() as me:
+            if not me["role"]["delete_books"]:
+                raise CWAError("cwa_forbidden", 403)
+            self._json("DELETE", f"/books/{_positive(book_id)}")
+            return {"deleted": True, "book_id": book_id}
+
+    def find_duplicates(self, page: int = 1, per_page: int = 20) -> dict:
+        with self._session():
+            data = self._json("GET", "/duplicates", params=_paging(page, per_page))
+            return {
+                "items": [{"books": [_book(book) for book in g["books"]]} for g in data["items"]],
+                **{k: data[k] for k in ("page", "per_page", "total", "pages", "needs_full_scan")},
+            }

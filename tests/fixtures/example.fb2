@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+ <description><title-info><genre>adventure</genre>
+ <author><first-name>Taller</first-name><last-name>Sintético</last-name></author>
+ <book-title>La ruta del albatros</book-title><lang>es</lang></title-info>
+ <document-info><author><nickname>Taller Sintético</nickname></author>
+ <date value="2026-01-01">2026</date><id>synthetic-fb2</id><version>1.0</version></document-info>
+ </description>
+ <body><section><title><p>La ruta del albatros</p></title><p>La brújula señaló el norte. ¿Cuándo volverían las aves a la isla?</p></section></body>
+</FictionBook>

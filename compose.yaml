@@ -1,0 +1,123 @@
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 90s
+x-confined: &confined
+  <<: *common
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: ["/tmp:size=128m,mode=1777,nosuid,nodev"]
+services:
+  cwa:
+    <<: *common
+    build: ./images/cwa
+    cap_drop: [ALL]
+    # s6 initialises the marked volumes and changes to the unprivileged user.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+    pids_limit: 384
+    environment:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+      PUID: "1000"
+      PGID: "1000"
+      COOKIE_PREFIX: cwa_
+      TZ: ${TZ:-Europe/Madrid}
+      CWA_WEB_WORKERS: "2"
+      CWA_CALIBRE_PLUGIN_UPLOAD: "false"
+    volumes:
+      - ${DATA_ROOT:-./.data}/cwa-config:/config
+      - ${DATA_ROOT:-./.data}/library:/calibre-library
+      - ${DATA_ROOT:-./.data}/ingest:/cwa-book-ingest
+      - ${DATA_ROOT:-./.data}/cwa-originals:/cwa-originals
+    networks: [catalog]
+    mem_limit: 3g
+    cpus: 2
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8083/api/v1/health"]
+      start_period: 180s
+      interval: 30s
+      timeout: 10s
+      retries: 4
+  shelfmark:
+    <<: *confined
+    tmpfs: ["/tmp:size=128m,mode=1777,nosuid,nodev", "/home/shelfmark:size=16m,uid=1000,gid=1000,mode=0700,nosuid,nodev,noexec"]
+    build: ./images/shelfmark
+    pids_limit: 192
+    environment:
+      AUTH_METHOD: builtin
+      SESSION_COOKIE_SECURE: ${SECURE_COOKIES:-true}
+      SEARCH_MODE: universal
+      SHELFMARK_API_KEY: ${SHELFMARK_API_KEY:?set Shelfmark secret}
+      GUNICORN_CMD_ARGS: '--access-logformat "%(m)s %(s)s %(L)s"'
+      LOG_LEVEL: WARNING
+      DEBUG: "false"
+      ENABLE_LOGGING: "false"
+      DIRECT_DOWNLOAD_ENABLED: "false"
+      UMASK: "0077"
+    user: "1000:1000"
+    volumes:
+      - ${DATA_ROOT:-./.data}/shelfmark-config:/config
+      - ${DATA_ROOT:-./.data}/providers/pending:/books
+    networks: [sources]
+    mem_limit: 1500m
+    cpus: 1
+    healthcheck:
+      start_period: 90s
+      interval: 30s
+      timeout: 10s
+      retries: 4
+  bridge:
+    <<: *confined
+    build: .
+    user: "1000:1000"
+    environment:
+      LIBRARY_USERS: ${LIBRARY_USERS:?configure private credentials}
+      PANEL_URL: ${PANEL_URL:?set private panel URL}
+      SHELFMARK_API_KEY: ${SHELFMARK_API_KEY:?set Shelfmark secret}
+      METADATA_PROVIDER: ${METADATA_PROVIDER:-}
+      APPROVED_FOLDER: ${APPROVED_FOLDER:-false}
+      DELIVERY_ENABLED: ${DELIVERY_ENABLED:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_MAX_BYTES: ${SMTP_MAX_BYTES:-20000000}
+      MAX_BYTES: ${MAX_BYTES:-30000000}
+      MCP_HOSTS: ${MCP_HOSTS:-bridge:8000}
+    volumes:
+      - ${DATA_ROOT:-./.data}/state:/state
+      - ${DATA_ROOT:-./.data}/providers/approved:/approved:ro
+    networks: [catalog, sources, delivery]
+    mem_limit: 768m
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://127.0.0.1:8000/health',timeout=5)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+  edge:
+    <<: *confined
+    build:
+      context: edge
+    networks: [catalog, ingress]
+    mem_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 8s
+      retries: 4
+    depends_on:
+      cwa:
+        condition: service_healthy
+networks:
+  catalog:
+    internal: ${CWA_OFFLINE:-true}
+  sources:
+    internal: ${SHELFMARK_OFFLINE:-true}
+  delivery: {}
+  ingress: {}
