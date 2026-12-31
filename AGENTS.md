@@ -1,0 +1,10 @@
+# Trabajo en Personal Library
+
+- Mantén la documentación para el propietario en español. Lee README.md, docs/acceptance.md, docs/security.md y las decisiones aplicables antes de tocar contratos.
+- El repositorio es público. Mantén en privado dominios de despliegue, inventarios del servidor, métricas reales, identidades y secretos. Usa ejemplos reservados. Respeta las autorizaciones del propietario para cambios en el remoto, DNS, gateway, correo y producción.
+- Desarrolla dentro de la raíz. No confirmes .env, .data, .audit, credenciales, correos reales ni capturas de usuarios. No imprimas entornos resueltos, tokens o registros privados. Usa únicamente fixtures sintéticos.
+- CWA es el único escritor de Calibre y sus bases. Mantén un cliente por usuario. Prohíbe identidad en argumentos de herramientas. Todo envío pasa por un solo trabajador con ledger. No reintentes efectos remotos ambiguos. Prueba aislamiento y reanudación tras cualquier cambio de permisos, cola o integración.
+- Verifica la release etiquetada y su contrato antes de actualizar versiones. Fija digests, revisa licencias, conserva el lock de uv, vuelve a generar SBOM y ensaya rollback. No dependas de main upstream.
+- Para un entorno nuevo ejecuta `make init` y `make dev`. Si ya hay .env conserva sus claves y comprueba el motor y los montajes. La VM opcional de desarrollo se gestiona con `scripts/lima-dev.sh`. Evita mezclarla con Docker Desktop o desplegar el override de desarrollo en Coolify.
+- Antes de cambiar las imágenes lee [ADR 0002](docs/adr/0002-images.md). Mantén los hashes del delta de CWA, la atribución de ImageMagick, los rechazos de formatos en ejecución y los umbrales de CI. En Lima usa `scripts/lima-dev.sh scan`. Actualiza `docs/scan-summary.json` desde `.audit/reports/scan-summary.json` solo tras revisar el análisis completo.
+- Verifica `make lint test`, `make live`, `make backup-check` con restic y `scripts/scan.sh` en el host del motor. Distingue mocks, pruebas sobre Docker y pruebas físicas. Actualiza el informe de aceptación y los pendientes. Nunca declares producción lista con controles fallidos.

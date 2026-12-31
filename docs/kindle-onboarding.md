@@ -1,0 +1,37 @@
+# Del primer libro al Kindle
+
+## Preparar el lector
+
+1. El administrador crea la cuenta en CWA y marca la biblioteca personal como privada. Concede lectura, descarga y subida según necesidad. Revisa las [diferencias entre adultos y cuentas limitadas](upstream-cwa.md). No uses el administrador como lector del servicio.
+2. En la configuración privada de Coolify se vinculan el ID, nombre y credencial de CWA del lector. Cada persona recibe por un canal seguro su clave del panel. Para la aplicación Kindle solo se usa el correo de entrega. La biblioteca nunca necesita la contraseña Amazon.
+3. En **Settings → Import** de CWA, comprueba los formatos y los duplicados. Deja los PDF y CBZ sin conversión automática. Activa la reparación de EPUB, las copias de seguridad y la revisión. Mantén desactivados el autoenvío y el servidor de correo de CWA.
+4. Abre el panel privado en `/control`. En **Importar un libro** selecciona la biblioteca y un archivo propio. También puedes abrir el enlace temporal recibido por MCP. En **Actividad** pulsa **Actualizar**. Cuando figure `ready`, localiza el libro en CWA y comprueba título, autor, idioma, portada, índice y legibilidad. Para un PDF revisa además columnas, gráficos y orientación.
+
+Una importación en `review` exige comprobar el historial y las coincidencias en CWA. Una entrada en `quarantined` no llega al catálogo. No cambies la extensión para forzar su paso. Usa una nueva copia válida. Si una edición comparte título, autor o ISBN con otra, decide después de comparar idioma y edición. Compartir una biblioteca nunca activa una regla del otro lector.
+
+## Configurar una cuenta y varios dispositivos
+
+1. En Amazon abre **Gestionar contenido y dispositivos → Preferencias → Configuración de documentos personales**. Comprueba la dirección Send to Kindle y añade el remitente autorizado del servicio en cada cuenta. Revisa la opción de archivado y las preferencias de sincronización.
+2. En **Cuentas y Kindle**, crea una etiqueta por cuenta Amazon. Añade cada dispositivo a la cuenta correcta, con un nombre distinto y su dirección. Esta versión admite direcciones `@kindle.com`. Los cambios de dirección se hacen desactivando el destino anterior y verificando uno nuevo.
+3. Pide **Enviar prueba** cuando el administrador haya activado el canal. El servicio crea un EPUB de verificación sin contenido de tu biblioteca. Introduce en **Actividad** el código de doce caracteres que contiene. Caduca a las 24 horas. El intervalo mínimo entre nuevas pruebas de ese destino es cinco minutos.
+4. Una vez verificado, usa **Enviar libro** con el ID que muestra CWA o solicita el envío por MCP. Si el mismo archivo ya se envió a la misma cuenta, el servicio evita otra copia. Usa **Reenviar expresamente** con motivo cuando sea necesario. Al desactivar y volver a activar un Kindle, vuelve a verificarlo y revisa sus reglas.
+5. Crea una regla por destino. Escoge biblioteca, origen y, si conviene, un estante o idioma de tres letras como `spa`. Una prioridad 10 gana a una 20. Si dos dispositivos comparten cuenta, solo se selecciona uno por importación. Para dos cuentas distintas crea dos reglas. Pulsa **Activar envío automático** de forma expresa. Los PDF se envían manualmente. CBZ se conserva para el catálogo.
+
+Las reglas evalúan el estado del libro al terminar su importación por el servicio. Añadirlo después a un estante o editar el idioma no dispara otro envío. Una regla de estante solo coincide si el libro ya pertenece al estante en ese momento. Un perfil sin idioma no cumple una regla que lo exija. Para bibliotecas compartidas hace falta una autorización adicional del operador en `shared_delivery`.
+
+## Distinguir resultados
+
+| Estado | Qué comprobar |
+| --- | --- |
+| `awaiting_upload`, `queued`, `receiving`, `submitting`, `processing` | Falta subir el archivo o completar el trabajo. Comprueba el estado antes de repetir. |
+| `ready` | Trabajo de catálogo terminado o solicitud registrada. Consulta también el estado del proveedor y los identificadores de entregas. |
+| `approval`, `mutating` | Una propuesta requiere revisión o está aplicándose en CWA. La aprobación caduca a los 15 minutos. |
+| `sending`, `smtp_accepted` | Transmisión en curso o aceptada por el proveedor. Falta confirmar que aparece en el dispositivo. |
+| `uncertain` | La respuesta fue ambigua. Contrasta los registros con el operador. Cierra la incidencia sin repetir o solicita un reintento motivado. |
+| `failed`, `cancelled`, `reconciled` | Fallo confirmado, cancelación o incidencia cerrada. La actividad conserva la trazabilidad. |
+
+## Validación física pendiente
+
+Usar dos cuentas propias con remitente aprobado y dos lectores reales. Enviar una prueba por cuenta y anotar hora, identificador y resultado. Enviar después un EPUB original con capítulos y tildes. Abrirlo, descargarlo para leer sin conexión y activar el modo avión. Cambiar de página, añadir una nota, reconectar y comparar el progreso y la nota con la app de la misma cuenta. Verificar que la otra cuenta no recibió el documento. Si hay un segundo dispositivo bajo la misma cuenta, comprobar si basta el archivado antes de autorizar un reenvío. Repetir con PDF. Registrar resultados y diferencias según modelo, firmware, región y formato, sin guardar direcciones en el informe.
+
+[Amazon documenta los formatos compatibles y las anotaciones](https://digprjsurvey.amazon.com/csad/help/node/TNtSm13k3txFI4EvDV). La [ayuda de transferencia](https://digprjsurvey.amazon.com/csad/help/node/TCUBEdEkbIhK07ysFu) menciona 200 MB para Send to Kindle. Ese dato no establece el límite del correo. La página regional de correo no pudo comprobarse en esta auditoría. Antes del primer uso, verificarlo en la ayuda de la cuenta y en el proveedor. El límite local inicial es 20 000 000 bytes para todo el MIME ya codificado y un documento por mensaje. No se garantiza recepción, sincronización entre cuentas, devolución de notas a CWA ni borrado remoto.
