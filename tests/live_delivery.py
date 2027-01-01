@@ -270,7 +270,6 @@ def direct_import(lib, worker, owner, device, call, session, keys):
     title = f"Ensayo de adjunto MCP {suffix}"
     content = synthetic(title, suffix, cover=large_synthetic_cover())
     require(len(content) > 4_000_000, "Multi-megabyte fixture expected")
-    lib.transfers.hosts = frozenset({"attachments.example.invalid"})
     lib.transfers.transport = httpx.MockTransport(
         lambda req: httpx.Response(
             200, headers={"content-type": "application/epub+zip"}, stream=httpx.ByteStream(content)

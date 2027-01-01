@@ -1,6 +1,7 @@
 """The same strict models generate discovery schemas and validate every call."""
 
 import json
+from dataclasses import replace
 
 from mcp.server import Server
 from mcp.server.transport_security import TransportSecuritySettings
@@ -8,6 +9,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from mcp import types
+from src.library.attachment_http import REFERENCE_TOOLS, ReferenceTrace
 from src.library.cwa import CWAError
 from src.library.edition import prepare_edition
 from src.library.ingest import InvalidBook, digest, validate
@@ -22,7 +24,7 @@ from .catalog import LEGACY_TOOLS, PERMISSIONS, TOOLS, Write
 
 def allowed(lib, grant, name):
     if grant.legacy:
-        if name not in LEGACY_TOOLS and not (name == "library_import_file" and lib.transfers.hosts):
+        if name not in LEGACY_TOOLS and name != "library_import_file":
             return False
     if grant.libraries is not None and name in {
         "library_find_duplicates",
@@ -30,17 +32,6 @@ def allowed(lib, grant, name):
         "library_delete_shelf",
         "library_admin_health",
     }:
-        return False
-    if (
-        name
-        in {
-            "library_import_file",
-            "library_import_batch",
-            "library_import_from_url",
-            "library_update_cover",
-        }
-        and not lib.transfers.hosts
-    ):
         return False
     if name == "library_request_book" and "providers:read" not in grant.permissions:
         return False
@@ -87,7 +78,10 @@ def attempt(fn):
         return {"error": exc.code}
 
 
-def import_ref(lib, grant, key, *, file, library_id, sha256=None, size=None, **options):
+def import_ref(lib, grant, key, trace, *, file, library_id, sha256=None, size=None, **options):
+    trace.phase = "file"
+    require(sha256 is None or file.get("sha256") in (None, sha256), "checksum_mismatch")
+    require(size is None or file.get("size") in (None, size), "file_size")
     name = filename(file["file_name"], file["mime_type"])
     return lib.transfers.begin(
         grant,
@@ -96,11 +90,12 @@ def import_ref(lib, grant, key, *, file, library_id, sha256=None, size=None, **o
         dict(
             mode="reference",
             name=name,
-            size=size,
-            sha256=sha256,
+            size=size if size is not None else file.get("size"),
+            sha256=sha256 or file.get("sha256"),
             reference=digest(file["file_id"].encode()),
         ),
         url=file["download_url"],
+        trace=trace,
         **options,
     )
 
@@ -150,20 +145,60 @@ def manage_rule(lib, grant, key, p):
     return public(j)
 
 
-def execute(lib, identity, name, args):
+def file_fields(file):
+    return {
+        field: isinstance(file, dict) and field in file
+        for field in ("file_id", "download_url", "file_name", "mime_type", "size", "sha256")
+    }
+
+
+def execute(lib, identity, name, args, correlation_id=None):
     grant = identity if isinstance(identity, Grant) else legacy_grant(*identity)
     require(name in TOOLS, "unknown_tool")
     model = TOOLS[name][0]
-    require(allowed(lib, grant, name), "read_only" if grant.legacy == "read" else "denied")
-    p = model.model_validate(args).model_dump(exclude_none=True)
+    trace = None
+    if name in REFERENCE_TOOLS:
+        fields = file_fields(args if name == "library_import_from_url" else args.get("file"))
+        for field in ("size", "sha256"):
+            fields[field] |= field in args
+        if name == "library_import_from_url":
+            fields.update(file_id="reference_id" in args, file_name="filename" in args)
+        if name == "library_import_batch":
+            files = args.get("files")
+            fields = {
+                "files": [file_fields(f) for f in files[:4]] if isinstance(files, list) else []
+            }
+        trace = ReferenceTrace(
+            correlation_id or uid(), name, grant.actor, lib.transfers.policy.mode, fields
+        )
     actor = mcp_actor.set(grant.actor if isinstance(identity, Grant) else None)
     try:
-        return dispatch(lib, grant, name, p)
+        if trace:
+            trace.phase = "authorization"
+        require(allowed(lib, grant, name), "read_only" if grant.legacy == "read" else "denied")
+        if trace:
+            if not lib.transfers.policy.enabled:
+                trace.phase = "origin"
+                raise Problem("attachment_source_disabled")
+            trace.phase = "input"
+        p = model.model_validate(args).model_dump(exclude_none=True)
+        if trace:
+            trace.phase = "authorization"
+        result = dispatch(lib, grant, name, p, trace)
+        if trace and name != "library_import_batch":
+            trace.record(job_id=result["job_id"])
+        return result
+    except (ValidationError, Problem, CWAError, ProviderError, InvalidBook) as exc:
+        if trace:
+            trace.record("invalid_input" if isinstance(exc, ValidationError) else exc.code)
+            if not isinstance(exc, ValidationError):
+                exc.phase = trace.phase
+        raise
     finally:
         mcp_actor.reset(actor)
 
 
-def dispatch(lib, grant, name, p):
+def dispatch(lib, grant, name, p, trace=None):
     owner = grant.owner
     client = lib.clients[owner]
     key = p.pop("idempotency_key", None)
@@ -327,9 +362,9 @@ def dispatch(lib, grant, name, p):
                 require(result["action"] in {"acquire", "request"}, "provider_acquisition_denied")
             return lib.start_import(owner, key, **p)
         case "library_import_file":
-            return import_ref(lib, grant, key, **p)
+            return import_ref(lib, grant, key, trace, **p)
         case "library_update_cover":
-            return lib.transfers.cover(grant, key, book, p["file"], p["file"]["download_url"])
+            return lib.transfers.cover(grant, key, book, p["file"], trace)
         case "library_import_from_url":
             file = dict(
                 file_id=p.pop("reference_id"),
@@ -337,15 +372,20 @@ def dispatch(lib, grant, name, p):
                 mime_type=p.pop("mime_type"),
                 download_url=p.pop("download_url"),
             )
-            return import_ref(lib, grant, key, file=file, **p)
+            return import_ref(lib, grant, key, trace, file=file, **p)
         case "library_import_batch":
             files = p.pop("files")
-            return {
-                "items": [
-                    attempt(lambda: import_ref(lib, grant, f"{key}/{i}", file=file, **p))
-                    for i, file in enumerate(files)
-                ]
-            }
+            results = []
+            for i, file in enumerate(files):
+                item_trace = replace(trace, fields=trace.fields["files"][i])
+                item = attempt(
+                    lambda: import_ref(lib, grant, f"{key}/{i}", item_trace, file=file, **p)
+                )
+                item_trace.record(item.get("error"), item.get("job_id"))
+                if "error" in item:
+                    item.update(phase=item_trace.phase, correlation_id=trace.correlation_id)
+                results.append(item)
+            return {"items": results}
         case "library_upload_begin":
             transfer = dict(
                 mode="binary",
@@ -405,7 +445,9 @@ def application(lib, hosts, routes):
         tools = []
         for name, (model, description) in TOOLS.items():
             read = not issubclass(model, Write)
-            if allowed(lib, grant, name):
+            if allowed(lib, grant, name) and (
+                name not in REFERENCE_TOOLS or lib.transfers.policy.enabled
+            ):
                 field = {
                     "library_import_file": "file",
                     "library_import_batch": "files",
@@ -448,12 +490,21 @@ def application(lib, hosts, routes):
         try:
             identity = context.request.scope["library_identity"]
             payload["result"] = await run_in_threadpool(
-                execute, lib, identity, params.name, params.arguments or {}
+                execute,
+                lib,
+                identity,
+                params.name,
+                params.arguments or {},
+                payload["correlation_id"],
             )
         except ValidationError:
             payload["error"] = "invalid_input"
+            if params.name in REFERENCE_TOOLS:
+                payload["phase"] = "input"
         except (Problem, CWAError, ProviderError, InvalidBook) as exc:
             payload["error"] = exc.code
+            if phase := getattr(exc, "phase", None):
+                payload["phase"] = phase
         except Exception:
             payload["error"] = "internal_error"
         if params.name in TOOLS and issubclass(TOOLS[params.name][0], Write):

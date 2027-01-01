@@ -65,6 +65,8 @@ class Attachment(Input):
     file_id: str = Field(min_length=1, max_length=256)
     mime_type: Mime = ""
     file_name: FileName = ""
+    size: Size | None = None
+    sha256: Hash | None = None
 
 
 class ImportOptions(Import):
@@ -247,7 +249,7 @@ TOOLS.update(
     {
         "library_import_file": (
             ImportFile,
-            "Importa un adjunto de ChatGPT por referencia temporal. "
+            "Importa un adjunto de un cliente MCP por referencia temporal HTTPS. "
             "Devuelve job_id. Si se solicita renovar el adjunto, repite con la misma clave.",
         ),
         "library_import_batch": (
@@ -256,7 +258,7 @@ TOOLS.update(
         ),
         "library_import_from_url": (
             ImportURL,
-            "Importa un archivo autorizado de un host habilitado. "
+            "Importa un archivo autorizado de un origen HTTPS permitido por la política. "
             "Requiere la referencia estable, el tamaño y SHA-256 del archivo.",
         ),
         "library_upload_begin": (

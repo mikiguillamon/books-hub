@@ -40,6 +40,8 @@ def public(j):
         "delivery_error",
         "version",
         "progress",
+        "correlation_id",
+        "error_phase",
         "shelf_id",
         "rule_id",
     }
@@ -82,7 +84,8 @@ class Library:
         provider_key="",
         contact="",
         transport=None,
-        attachment_hosts=(),
+        attachment_hosts=None,
+        attachment_policy=None,
         attachment_transport=None,
     ):
         self.manager = Manager(ledger, limit, provider_key, contact, transport)
@@ -91,7 +94,14 @@ class Library:
         self.mailer, self.url, self.limit = mailer, url.rstrip("/"), limit
         self.grants = {}
         self.provider_admins = set()
-        self.transfers = Transfers(self, attachment_hosts, attachment_transport)
+        default = (
+            ledger.default_attachment_policy
+            if attachment_hosts is None
+            else ("allowlist" if attachment_hosts else "disabled")
+        )
+        self.transfers = Transfers(
+            self, attachment_hosts or (), attachment_policy or default, attachment_transport
+        )
 
     def can_send(self, owner, book):
         own = {
@@ -363,6 +373,8 @@ class Library:
             except InvalidBook:
                 store(self.ledger.root, "quarantine", data, "blocked")
                 with self.ledger.tx() as db:
+                    if meta.get("transfer", {}).get("mode") == "reference":
+                        meta["error_phase"] = "admission"
                     transition(db, j, "quarantined", "invalid_document")
                 return public(j)
             store(self.ledger.root, "originals", data, fmt)

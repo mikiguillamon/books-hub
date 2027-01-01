@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS claims(
  PRIMARY KEY(owner,category,token));
 CREATE TABLE IF NOT EXISTS audit(
  id INTEGER PRIMARY KEY, owner INTEGER, object TEXT, event TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS bridge_settings(
+ name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 FEDERATION = """
@@ -152,12 +154,22 @@ class Ledger:
         self.db.row_factory = sqlite3.Row
         with self.tx() as db:
             require(db.execute("PRAGMA user_version").fetchone()[0] in (0, 1, 2), "unknown_schema")
+            upgrading = db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='jobs' AND type='table'"
+            ).fetchone()
             db.executescript(
                 "PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL;BEGIN IMMEDIATE;"
                 + SCHEMA
                 + FEDERATION
                 + "COMMIT;"
             )
+            db.execute(
+                "INSERT OR IGNORE INTO bridge_settings VALUES('attachment_default',?)",
+                ("disabled" if upgrading else "public_https",),
+            )
+            self.default_attachment_policy = db.execute(
+                "SELECT value FROM bridge_settings WHERE name='attachment_default'"
+            ).fetchone()[0]
             for row in db.execute(
                 "SELECT owner,id FROM jobs WHERE state IN ('sending','submitting','mutating')"
             ).fetchall():
