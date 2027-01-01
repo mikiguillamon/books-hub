@@ -6,7 +6,7 @@ Consulta la [guía de federación](federation.md) para configurar instancias des
 
 ## Buscar desde la biblioteca
 
-En **Añadir libros y Kindle → Buscar libros**, escribe un título, autor o ISBN. **Buscar** consulta los catálogos configurados. **Abrir en la web** genera enlaces de búsqueda para consultar un único sitio en otra pestaña. La consulta en esta segunda modalidad se comparte solo al abrir el enlace. Si ya tienes un archivo autorizado, usa **Añadir a mi biblioteca**.
+En **Añadir libros y Kindle → Buscar libros**, escribe un título, autor o ISBN. **Buscar** consulta las fuentes activas y muestra las ediciones en el panel. Si hay varias, puedes escoger una en **Filtros**. Si ya tienes un archivo autorizado, usa **Subir archivos**.
 
 ### Catálogos públicos de consulta
 

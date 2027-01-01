@@ -125,6 +125,14 @@ En modo búsqueda el servicio envía los parámetros `q` y `page`, desde la pág
 
 El permiso `authorized` debe ser el booleano verdadero y el formato debe ser `epub` para considerar el enlace. Cualquier clave adicional en una edición la restringe a consulta. El servidor aplica además las políticas de la instancia y valida el archivo. Nunca incluyas credenciales, firmas de acceso o datos personales en los campos. El lector no introduce la URL.
 
+## Z-Library
+
+Los clientes externos han usado la API de la aplicación para buscar y descargar. Un mantenedor informó de un bloqueo temporal de búsqueda en noviembre de 2026 y de su posterior restablecimiento. La sonda HTTPS sin sesión contra el dominio facilitado devolvió HTTP 517 desde el entorno de revisión. Sigue pendiente verificar el acceso para esta integración y cómo identificar ediciones con permiso de descarga, almacenamiento y envío para sus lectores. [Incidencia del cliente](https://lib-talk.me/viewtopic.php?p=995#p995) · [Documentación de terceros](https://github.com/ozcancagri/Z-Library/blob/main/docs/eapi.md).
+
+Shelfmark 1.9.1 admite Z-Library como espejo de descarga de resultados obtenidos de otro índice. El registro de esa versión no permite buscar usando únicamente Z-Library. CWA 5.0 sí puede presentar una única fuente propia mediante Library API v1 una vez que su conector esté verificado. [Registro de Shelfmark 1.9.1](https://github.com/calibrain/shelfmark/blob/v1.9.1/shelfmark/release_sources/direct_download/registry.py) · [Búsqueda nativa de CWA](upstream-cwa.md#búsqueda-nativa-de-fuentes).
+
+Z-Access reúne los accesos para personas, incluidas las aplicaciones publicadas por el servicio. Las condiciones consultadas excluyen el acceso automatizado por scripts. La integración necesita permiso del proveedor para ese acceso. [Z-Access en la ayuda del proyecto](https://z-lib.pub/faq) · [Condiciones publicadas](https://z-lib.pub/terms).
+
 ## Ensayo controlado
 
 Las pruebas `uv run --frozen pytest -q tests/test_feeds.py tests/test_archive.py` usan respuestas sintéticas. Para una consulta real puntual, comprueba los derechos aplicables y ejecuta `uv run --frozen python -m tests.live_providers --online`. Si lo ejecuta un agente de IA, añade `--agent` seguido del nombre de su modelo para identificarlo ante Internet Archive. La opción `--gutendex` incorpora el servicio público de demostración. Mantén esta prueba fuera de la CI.

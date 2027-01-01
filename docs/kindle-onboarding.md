@@ -2,12 +2,12 @@
 
 ## Cada vez que añadas libros
 
-1. Entra en el catálogo con tu usuario de lector. Abre **Añadir libros y Kindle** en el menú lateral. Puedes guardar el enlace `/control` en favoritos. Si acabas de iniciar sesión, vuelve a ese enlace.
-2. En **Selecciona tus libros**, elige uno o varios archivos propios. Con JavaScript puedes seleccionar hasta 50 por lote. El límite habitual es 30 MB por archivo. El conjunto puede superar ese tamaño. Si solo tienes una biblioteca disponible, queda seleccionada.
-3. Pulsa **Añadir a mi biblioteca** una vez y mantén la página abierta durante la subida. Cada archivo se comprueba por separado. Cuando aparezca **En biblioteca**, pulsa **Abrir libro** o **Volver a la biblioteca**.
-4. Si se corta la conexión, abre **Actividad → Actualizar** antes de repetir. La importación puede continuar en el servidor. Un aviso de duplicado pide comprobar si ya tienes esa edición.
+1. Entra en el catálogo con tu usuario de lector y abre **Subir libros**.
+2. Elige EPUB, PDF, MOBI, DOCX, FB2 o CBZ y, si hace falta, selecciona una sola biblioteca. El límite habitual es 30 MB por archivo y unos 60 MB por petición en el formulario nativo.
+3. Pulsa **Subir** una vez. CWA muestra el progreso de cada importación y abre el libro cuando termina la comprobación. Las reglas activas de Kindle se aplican al final del proceso.
+4. Si se corta la conexión, consulta las subidas recientes antes de repetir. La importación puede continuar en el servidor. Un aviso de duplicado permite comprobar si ya tienes esa edición.
 
-Elige **Añadir libros y Kindle** para que se apliquen las validaciones y las reglas de envío. Si tienes abierta una pestaña antigua con **Upload books** y aparece el error 413, comprueba **Actividad** y vuelve a seleccionar solo los archivos pendientes en **Añadir libros y Kindle**. El enlace directo `/upload` abre este mismo formulario. El tamaño máximo del mensaje de correo incluye la codificación y puede ser inferior al de subida. Si Apple Books muestra un EPUB que al elegirlo aparece como ZIP, puede ser una carpeta. Usa el EPUB original o una copia empaquetada y verificada. El formulario básico sin JavaScript y los enlaces temporales de MCP aceptan un único archivo.
+Para un lote mayor, usa **Subir un lote grande de archivos** en **Kindle y actividad**. Ese formulario envía hasta 50 archivos por separado y aplica el mismo límite a cada archivo. El tamaño máximo del correo incluye la codificación y puede ser menor. Si Apple Books muestra un EPUB como ZIP, selecciona el EPUB original o una copia empaquetada y verificada. Los enlaces temporales de MCP admiten un único archivo por referencia.
 
 ## Preparación inicial por el administrador
 
@@ -23,7 +23,7 @@ Una importación en `review` exige comprobar el historial y las coincidencias en
 1. En [Preferencias de Amazon](https://digprjsurvey.amazon.com/csad/help/node/GX9XLEVV8G4DB28H), añade el remitente del servicio a la lista de correos autorizados para documentos personales. Elige la cuenta Amazon del Kindle.
 2. En **Kindle y envíos** elige el dispositivo físico y pulsa **Enviar prueba**. Espera al documento *Verificación de biblioteca*. Si el correo aparece aceptado pero aún no ves el documento, comprueba los avisos de Amazon y sincroniza el Kindle antes de reintentar.
 3. En **Actividad** pulsa **Actualizar**. Comprueba el nombre del dispositivo junto al campo. Escribe ahí los 12 caracteres del documento y pulsa **Verificar y enviar los nuevos EPUB verificados a este Kindle**. La opción aparece con una única biblioteca de destino personal privada y sin reglas previas. **Solo verificar** deja el envío automático desactivado.
-4. Comprueba que la regla figure como **Activo**. Puedes pausarla desde **Kindle y envíos**. Importa después tus libros por **Añadir libros y Kindle**. La regla se aplica a nuevas importaciones completadas y válidas. Las que ya terminaron necesitan un envío manual.
+4. Comprueba que la regla figure como **Activo**. Puedes pausarla desde **Kindle y envíos**. Importa después desde **Subir libros**. La regla se aplica a nuevas importaciones completadas y válidas. Las que ya terminaron necesitan un envío manual.
 
 El servicio solicita la conversión a EPUB y conserva el PDF original. Tanto para envío manual como automático exige una edición EPUB con título identificable que coincida con la ficha, autor y portada declarada con datos de imagen dentro del archivo. Si falla, consulta **Actividad**. Comprueba el EPUB y corrige la edición antes de enviar. Para un libro ya importado, usa **Enviar libro** tras corregirlo. La conversión de escaneos o columnas puede perder legibilidad. Las comprobaciones técnicas no evalúan la fidelidad del texto ni el contenido visual de la portada.
 
@@ -40,6 +40,12 @@ Los EPUB con los mismos recursos y capítulos se detectan aunque cambien la comp
 5. Crea una regla por destino. Escoge biblioteca, origen y, si conviene, un estante o idioma de tres letras como `spa`. Una prioridad 10 gana a una 20. Si dos dispositivos comparten cuenta, solo se selecciona uno por importación. Para dos cuentas distintas crea dos reglas. Pulsa **Activar envío automático** de forma expresa. Todas las reglas, incluidas las antiguas, requieren EPUB verificado.
 
 Las reglas evalúan el estado del libro al terminar su importación por el servicio. Añadirlo después a un estante o editar el idioma no dispara otro envío. Una regla de estante solo coincide si el libro ya pertenece al estante en ese momento. Un perfil sin idioma no cumple una regla que lo exija. Para bibliotecas compartidas hace falta una autorización adicional del operador en `shared_delivery`.
+
+## Sincronización de lectura y colecciones
+
+Con el lector de Amazon, **Send to Kindle** lleva el EPUB a la biblioteca Amazon como documento personal. Amazon sincroniza la posición y las anotaciones compatibles entre dispositivos y aplicaciones de la misma cuenta. Las colecciones de esa biblioteca se administran en Amazon. CWA recibe el estado del envío por correo y mantiene sus propios estantes, etiquetas y progreso de lectura. [Sincronización Kindle](https://digprjsurvey.amazon.com/csad/help/node/GDCAMDFMC2LZP6BR) · [Colecciones de documentos personales](https://digprjsurvey.amazon.com/csad/help/node/TgmjLZNVFjByHNDkMd).
+
+Con KOReader en un dispositivo compatible, **Progress sync** intercambia la posición con CWA. El complemento oficial de CWA también sincroniza subrayados, notas y estado de lectura en ambos sentidos para los libros gestionados. Los estantes de CWA se pueden mostrar como colecciones de KOReader en sentido CWA → dispositivo. Bookshelf puede agrupar los libros usando series, autores y etiquetas de CWA. Las colecciones creadas en KOReader son locales. En Kindle, instalar KOReader depende del modelo y del firmware y requiere modificar el dispositivo. [CWA con KOReader](https://calibre-web-automated.org/docs/devices/koreader/) · [Compatibilidad de Kindle](https://github.com/koreader/koreader/wiki/Installation-on-Kindle-devices).
 
 ## Distinguir resultados
 

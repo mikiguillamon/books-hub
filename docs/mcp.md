@@ -51,6 +51,13 @@ Toda escritura recibe `idempotency_key` de 8–100 letras ASCII, números, punto
 | `admin:manage` | `library_admin_health` da el estado del ledger y el resumen de trabajos |
 | Permiso del recurso | `library_job_status`, `library_list_jobs`, `library_manage_job`. Esta última cancela trabajos elegibles, libera una importación retenida voluntariamente o reintenta con motivo un envío rechazado de forma transitoria |
 
+## Buscar e importar desde una fuente
+
+1. Usa `library_list_providers` para ver las fuentes habilitadas. `library_find_external` admite el identificador de una fuente en `provider`. Si lo omites, consulta todas las fuentes activas. Pasa `formats: ["epub"]` y `availability: "acquire"` para ver opciones de EPUB que se pueden importar.
+2. Pasa el `result_id` elegido, `library_id` e `idempotency_key` a `library_request_book`. Para importar y entregar desde la misma llamada, añade `delivery: "device"` y el `device_id` devuelto por `library_list_devices`. La conexión necesita `providers:read`, `library:import` y `kindle:send`. El destino tiene que estar verificado y dentro del alcance de la credencial.
+3. Usa `delivery: "none"` para solo guardar. El valor predeterminado `rules` aplica las reglas activas cuando la credencial permite enviar. Los resultados de Shelfmark pasan a revisión con el valor predeterminado.
+4. Consulta `library_job_status` hasta que la importación esté lista. Pasa cada identificador devuelto en `delivery_ids` como `job_id` a la misma herramienta para seguir los envíos. La aceptación del correo y la recepción física se comprueban por separado.
+
 ## Adjuntos de ChatGPT
 
 `library_import_file` y `library_update_cover` anuncian `_meta["openai/fileParams"]` para el campo `file`. `library_import_batch` lo anuncia para un máximo de cuatro `files`. El cliente proporciona un `file_id` opaco y un `download_url` HTTPS temporal. Puede añadir `mime_type`, `file_name` con Unicode, `size` en bytes y `sha256` hexadecimal en minúsculas. `library_import_file` acepta además `size` y `sha256` como argumentos de primer nivel. Si se envían en ambos lugares, deben coincidir. Books Hub calcula SHA-256 durante la descarga y comprueba los valores declarados. Los demás campos del objeto se rechazan según el esquema publicado. Una ruta local pertenece al cliente y este debe transformarla en una referencia autorizada. Un EPUB válido conserva sus bytes originales, pasa la admisión estructural y CWA lo recibe como EPUB. Una portada de catálogo admite PNG de hasta 5 MiB. Cambiarla en el catálogo no edita la portada embebida de un EPUB ya existente. [Contrato oficial de adjuntos](https://developers.openai.com/plugins/reference#define-file-inputs).

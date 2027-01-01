@@ -42,10 +42,10 @@ Coolify resuelve los archivos incluidos antes del despliegue. Mantener el tipo `
 
 ## Una sola sesión de lector
 
-1. Activa el permiso de subida solo para los lectores autorizados y verifica su biblioteca privada. En el dominio del catálogo, comprueba que `GET /upload` abre `/control` y que `POST /api/v1/upload` sigue bloqueado. Verifica el enlace lateral tras renovar la sesión.
-2. Define en ejecución `BOOKS_ORIGIN=https://books.example.org`, con el host real del catálogo, sin ruta ni barra final. Conserva `PANEL_URL` con otro host privado. Vuelve a desplegar. La cookie de producción predeterminada es `cwa_session`.
-3. Prueba `/control` con una sesión de lector vinculada. Comprueba el 403 en una ventana anónima y tras cerrar sesión. Una sesión de administrador tampoco sirve para el formulario.
-4. En los ajustes de CWA configura el enlace de solicitudes como `/control` y la etiqueta **Añadir libros y Kindle**. Si ya hay otro enlace, consérvalo y usa un favorito. La API equivalente es `PATCH /api/v1/admin/config` con `{"features":{"request_url":"/control","request_label":"Añadir libros y Kindle"}}`. Al actualizar la biblioteca aparecerá en el menú lateral.
+1. Activa el permiso de subida solo para los lectores autorizados y verifica su biblioteca privada. **Subir libros** abre la vista de CWA en `/upload`. El borde lleva sus llamadas de subida y seguimiento a la cola del bridge.
+2. Define en ejecución `BOOKS_ORIGIN=https://books.example.org`, con el host real del catálogo, sin ruta ni barra final. Conserva `PANEL_URL` con otro host privado. La cookie de producción predeterminada es `cwa_session`.
+3. Prueba la subida con un lector vinculado y verifica la conversión y el destino antes del envío. Comprueba que `POST /api/v1/upload`, `GET /api/v1/uploads` y `/control` rechazan sesiones anónimas. Las cuentas administradoras se gestionan por su propio acceso.
+4. En CWA, el enlace de solicitudes puede apuntar a `/control?kindle=1#kindle` con la etiqueta **Kindle y actividad**. Esa página reúne cuentas verificadas, reglas, aprobaciones e incidencias. Mantiene una entrada para enlaces de una sola subida y el formulario que envía lotes grandes archivo a archivo.
 5. Para volver al acceso privado, restaura el enlace anterior, vacía `BOOKS_ORIGIN`, vuelve a desplegar y comprueba el rechazo del acceso integrado. Los trabajos y dispositivos se conservan.
 
 ## Variante de transición con túnel
@@ -82,4 +82,4 @@ Las ramas de despliegue usan la [API de referencias de GitHub](https://docs.gith
 
 ## Actualización del puente con proveedores
 
-Lee la [secuencia de migración y retorno](runbook.md#actualizar-y-revertir-la-federación) antes de recrear el servicio. Solo el puente recibe `PROVIDER_KEY`, `PROVIDER_CONTACT` y `GUTENBERG_EPUB`. Guarda la clave como secreto literal independiente. Mantén las fuentes apagadas hasta verificar el control de acceso en ambos orígenes. Comprueba que ni el panel administrativo ni las métricas están disponibles desde el catálogo o el proxy MCP. El puente necesita DNS y HTTPS de salida hacia las fuentes aprobadas. No se abren puertos entrantes ni se cambia la red de CWA. El despliegue, DNS, pruebas de correo real y promoción requieren autorización del propietario.
+Lee la [secuencia de migración y retorno](runbook.md#actualizar-y-revertir-la-federación) antes de recrear el servicio. Con `DISCOVERY_PROVIDER` vacío, el panel, MCP y el trabajador de deseos quedan sin fuentes. Al fijar un identificador solo esa instancia puede activarse. Los archivos ya importados siguen en CWA y las instancias guardadas quedan disponibles para reversión. Mantén vacía la variable hasta confirmar acceso, derechos y permisos de la fuente. El puente custodia las credenciales de los proveedores.

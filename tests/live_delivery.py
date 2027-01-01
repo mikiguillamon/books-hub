@@ -40,7 +40,10 @@ def approved_import(lib, worker, owner, device, call):
     content = synthetic(title, "approved")
     (approved / f"{title}.spa.epub").write_bytes(content)
     lib.catalogs[owner] = Catalog(approved, None, 1_000_000, scope=str(owner))
-    result = call("find_external", {"query": title})
+    result = call(
+        "find_external",
+        {"query": title, "provider": "folder", "formats": ["epub"], "availability": "acquire"},
+    )
     ticket = result["items"][0]["result_id"]
     require(lib.catalog(owner).acquire(ticket)[1] == content, "acquired different bytes")
     existing = client.search(title, library_id=target)["items"]

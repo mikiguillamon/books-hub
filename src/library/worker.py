@@ -237,6 +237,8 @@ class Worker:
             )
         book = client.get_book(result["book_id"])
         d["book_id"] = book["id"]
+        if "browser_name" in d:
+            d["browser_title"] = book["title"]
         if d["library_id"] not in book["library_ids"] or not book["title"] or not book["authors"]:
             return self.finish(j, "review", "check_metadata")
         if "EPUB" not in book["formats"]:

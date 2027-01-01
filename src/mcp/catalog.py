@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 Id = Annotated[int, Field(gt=0, le=2147483647)]
 Token = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 Text = Annotated[str, Field(min_length=1, max_length=160)]
+ProviderName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{1,31}$")]
+DeliveryMode = Literal["rules", "none", "device"]
 
 
 class Input(BaseModel):
@@ -33,6 +35,8 @@ class Status(Input):
 
 class External(Input):
     query: Text
+    provider: ProviderName | None = None
+    availability: Literal["acquire", "metadata", "request", "visit"] | None = None
     language: str | None = Field(default=None, pattern="^[a-z]{2,3}$")
     formats: list[Literal["epub", "mobi", "pdf", "docx", "cbz", "fb2"]] = Field(
         default_factory=list, max_length=6
@@ -52,6 +56,8 @@ class Request(Import):
     result_id: str = Field(
         pattern=r"^(?:[a-z][a-z0-9_-]{1,31}:[a-f0-9]{64}|shelfmark:[A-Za-z0-9_-]{1,96}:[a-f0-9]{32})$"
     )
+    delivery: DeliveryMode = "rules"
+    device_id: Token | None = None
 
 
 FileName = Annotated[str, Field(max_length=255)]
@@ -70,7 +76,7 @@ class Attachment(Input):
 
 
 class ImportOptions(Import):
-    delivery: Literal["rules", "none", "device"] = "rules"
+    delivery: DeliveryMode = "rules"
     device_id: Token | None = None
     review: bool = False
 
@@ -120,7 +126,7 @@ class Resend(Write):
 
 
 class ProviderSwitch(Write):
-    provider: str = Field(pattern=r"^[a-z][a-z0-9_-]{1,31}$")
+    provider: ProviderName
     enabled: bool
 
 
@@ -220,13 +226,19 @@ TOOLS = {
     "library_list": (Input, "Bibliotecas visibles y estanterías privadas del lector."),
     "library_search": (Search, "Buscar en el catálogo visible. Deja query vacía para navegar."),
     "library_get_book": (Book, "Ficha y formatos de un libro visible."),
-    "library_find_external": (External, "Buscar metadatos o archivos de fuentes autorizadas."),
+    "library_find_external": (
+        External,
+        "Busca en fuentes autorizadas. Para encontrar EPUB que se pueden importar, usa "
+        "formats=['epub'] y availability='acquire'. Usa provider para consultar una sola fuente.",
+    ),
     "library_job_status": (Status, "Consultar una operación propia. SMTP no acredita recepción."),
     "library_list_devices": (Input, "Destinos propios sin direcciones de correo."),
     "library_find_duplicates": (Page, "Consultar candidatos de CWA sin fusionar ediciones."),
     "library_request_book": (
         Request,
-        "Solicitar en Shelfmark o importar desde el directorio autorizado.",
+        "Importa un resultado autorizado. Usa delivery='device' con device_id para enviar al "
+        "Kindle verificado, 'rules' para aplicar las reglas activas o 'none' para solo guardar. "
+        "Los resultados de Shelfmark se solicitan para revisión.",
     ),
     "library_import": (Import, "Crear enlace privado de un solo uso, válido durante 15 minutos."),
     "library_send_to_kindle": (Delivery, "Encolar una entrega a un destino propio ya verificado."),

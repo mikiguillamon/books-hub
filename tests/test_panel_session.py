@@ -137,7 +137,9 @@ def test_integrated_upload_series(integrated):
     from pathlib import Path
 
     client, _ = integrated
-    page = client.get("/control", headers=COOKIE)
+    preferred = client.get("/control", headers=COOKIE)
+    assert 'href="/upload">Subir archivos' in preferred.text and 'id="upload"' not in preferred.text
+    page = client.get("/control?batch=1", headers=COOKIE)
     nonce = re.search(r'<script nonce="([^"]+)">', page.text)[1]
     assert f"'nonce-{nonce}'" in page.headers["content-security-policy"]
     assert "Volver a la biblioteca" in page.text and "Clave de acceso" not in page.text
@@ -155,6 +157,71 @@ def test_integrated_upload_series(integrated):
         assert "no-store" in result.headers["cache-control"]
     ticket = client.get("/control?ticket=" + uid(), headers=COOKIE)
     assert 'name="ticket"' in ticket.text and "<script" not in ticket.text
+
+
+def test_native_upload_through_same_ledger_with_csrf_isolation_and_restart(
+    integrated, library, tmp_path
+):
+    from tests.epub_sample import synthetic
+
+    client, upstream = integrated
+    lib, _ = library
+    csrf_token = {"X-CSRFToken": "synthetic.csrf"}
+
+    def cwa(request):
+        if request.method == "GET":
+            me = (
+                READER
+                if "reader4" not in request.headers["cookie"]
+                else READER | {"id": 4, "name": "reader4"}
+            )
+            return httpx.Response(200, json=me)
+        assert request.url.path == "/api/v1/upload" and request.content == b""
+        token = request.headers["x-csrftoken"]
+        return httpx.Response(
+            400,
+            json={
+                "error": {"code": "invalid_request" if token == "synthetic.csrf" else "csrf_failed"}
+            },
+        )
+
+    upstream.side_effect = cwa
+    content = synthetic("Prueba de subida nativa")
+    files = [("file", ("ensayo.epub", content))]
+    assert client.post("/api/v1/upload", files=files).status_code == 403
+    for extra in ({"X-CSRFToken": "wrong"}, {"Origin": PRIVATE}, {"X-Books-Catalog": "0"}):
+        assert (
+            client.post(
+                "/api/v1/upload", files=files, headers=COOKIE | csrf_token | extra
+            ).status_code
+            == 403
+        )
+    assert (
+        client.post(
+            "/api/v1/upload", data={"libraries": "4"}, files=files, headers=COOKIE | csrf_token
+        ).status_code
+        == 403
+    )
+    assert client.get("/api/v1/uploads", headers=COOKIE).json() == {"items": []}
+
+    result = client.post("/api/v1/upload", headers=COOKIE | csrf_token, files=files * 2)
+    assert result.status_code == 202
+    first, duplicate = result.json()["ids"]
+    assert lib.status(3, first)["state"] == "queued"
+    assert lib.status(3, duplicate)["error"] == "duplicate"
+    lib.ledger.close()
+    lib.ledger = Ledger(tmp_path)
+    history = client.get("/api/v1/uploads", headers=COOKIE).json()["items"]
+    assert [(x["id"], x["state"]) for x in history] == [(duplicate, "duplicate"), (first, "queued")]
+    assert client.get("/api/v1/uploads", headers={"Cookie": "cwa_session=reader4"}).json() == {
+        "items": []
+    }
+    assert (
+        client.get(
+            "/api/v1/uploads", headers={"Authorization": "Bearer " + library[1][0].read}
+        ).status_code
+        == 403
+    )
 
 
 def test_progress_is_private_and_bounded(integrated, library):
@@ -181,23 +248,20 @@ def test_progress_is_private_and_bounded(integrated, library):
         assert set(rejected.json()) == {"error"}
 
 
-def test_web_catalogs_require_a_click_and_encode_queries(integrated):
+def test_search_without_active_sources_keeps_the_reader_in_the_library(integrated):
     client, upstream = integrated
-    token = csrf(client.get("/control", headers=COOKIE))
-    query = "Sofía & <script>1</script>"
-    data = {"action": "search", "source": "links", "query": query, "csrf": token}
-    response = client.post("/control", headers=COOKIE, data=data)
-    assert response.status_code == 200 and upstream.call_count == 2
-    assert "https://openlibrary.org/search?q=Sof%C3%ADa+%26+%3Cscript" in response.text
-    assert "https://www.gutenberg.org/ebooks/search/?query=Sof%C3%ADa+" in response.text
-    assert "noreferrer" in response.text and query not in response.text
-    for extra in (
-        {"source": "https://example.net"},
-        {"query": " "},
-        {"query": "a" * 161},
-        {"source": "catalog"},
-    ):
-        assert client.post("/control", headers=COOKIE, data=data | extra).status_code == 400
+    page = client.get("/control", headers=COOKIE)
+    assert 'href="/upload">Subir archivos' in page.text and 'id="discovery"' not in page.text
+    for source in ("links", "catalog"):
+        response = client.post(
+            "/control",
+            headers=COOKIE,
+            data=dict(action="search", query="Ejemplo", source=source, csrf=csrf(page)),
+        )
+        assert response.status_code == 400
+        assert "https://openlibrary.org/search" not in response.text
+        assert "https://www.gutenberg.org/ebooks/search" not in response.text
+    assert upstream.call_count == 3
 
 
 def test_panel_provider_authorization_and_import(integrated, library, tmp_path):
@@ -213,11 +277,14 @@ def test_panel_provider_authorization_and_import(integrated, library, tmp_path):
         (Path(__file__).parent / "fixtures" / "valid.epub").read_bytes()
     )
     lib.catalogs[3] = Catalog(directory, None, 1000000, scope="3")
+    page = client.get("/control", headers=COOKIE)
+    assert 'id="discovery"' in page.text and '<select name="providers">' not in page.text
+    assert 'value="epub" selected' in page.text and 'value="acquire" selected' in page.text
     data = {
         "action": "search",
         "source": "catalog",
         "query": "Ejemplo",
-        "csrf": csrf(client.get("/control", headers=COOKIE)),
+        "csrf": csrf(page),
     }
     response = client.post("/control", headers=COOKIE, data=data)
     assert response.status_code == 200

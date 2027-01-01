@@ -11,6 +11,7 @@ services:
     ports: ["127.0.0.1:18080:8000"]
     environment:
       DELIVERY_ENABLED: "false"
+      DISCOVERY_PROVIDER: ${DISCOVERY_PROVIDER:-folder}
       MCP_HOSTS: "bridge:8000,127.0.0.1:18080"
       PANEL_URL: http://127.0.0.1:18080
       CWA_SESSION_COOKIE: personal_library_dev_session

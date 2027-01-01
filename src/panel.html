@@ -31,6 +31,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:.8rem;width:100%}
 .work{margin-top:1.6rem;overflow-wrap:anywhere}.work h3{margin-bottom:0;font:1.45rem Georgia,serif}.work .row{margin-top:.65rem}
 .search-state{margin-top:.8rem;color:#145e52}input[type=checkbox]{flex-shrink:0}.selection{max-width:100%}
+.search-source{flex-basis:100%}#search .filters summary{margin:.25rem 0}
 @media(max-width:600px){nav{gap:.65rem 1rem}#search input,#wishes input,#search select{font-size:16px}.selection,.selection button{width:100%}button{min-height:44px}}
 </style>
 <main>
@@ -58,10 +59,12 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 <section class="login"><small>BIBLIOTECA PERSONAL</small><h1>Mis envíos</h1><p>Accede con la clave privada de tu panel.</p>
 <form method="post"><input type="hidden" name="action" value="login"><label>Clave de acceso<input name="key" type="password" required autocomplete="current-password"></label><button>Entrar</button></form></section>
 {% else %}
-<header><div><small>BIBLIOTECA PERSONAL / {{name}}</small><h1>Añadir libros y Kindle</h1></div>
+{% set show_upload = not integrated or ticket or batch_upload %}
+<header><div><small>BIBLIOTECA PERSONAL / {{name}}</small><h1>{{'Añadir libros y Kindle' if show_upload else 'Kindle y actividad'}}</h1></div>
 {% if integrated %}<a href="/">Volver a la biblioteca</a>{% else %}{{button('logout','','Cerrar sesión')}}{% endif %}</header>
-<nav><a href="#import">Añadir libros</a><a href="#search">Buscar libros</a>{% if languages is defined %}<a href="#wishes">Deseos</a>{% endif %}<a href="#jobs">Actividad</a>{% if settings is defined %}<a href="#providers">Proveedores</a>{% endif %}<a href="#kindle">Kindle y envíos</a></nav>
-<section id="import"><h2>De tu dispositivo a la biblioteca</h2>
+<nav>{% if provider_labels and not ticket %}<a href="#search">Buscar libros</a>{% endif %}<a href="{{'#import' if show_upload else '/upload'}}">Subir archivos</a><a href="#jobs">Actividad</a><a href="#kindle">Kindle y envíos</a>{% if settings is defined and not ticket %}<a href="#providers">Proveedores</a>{% endif %}</nav>
+{% if not ticket %}{% include 'discovery.html' %}{% endif %}
+{% if show_upload %}<section id="import"><h2>De tu dispositivo a la biblioteca</h2>
 {% if offline %}<aside>No se pudo abrir la biblioteca. Vuelve a intentarlo en unos minutos.</aside>
 {% elif not (targets or ticket) %}<aside>Tu cuenta no tiene permiso para añadir libros a esta biblioteca.</aside>
 {% else %}
@@ -82,8 +85,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if integrated %}<a href="/">Volver a la biblioteca</a>{% endif %}
 <details><summary>¿Tu EPUB aparece como ZIP?</summary><p>Apple Books puede guardar un libro como carpeta con nombre .epub. Selecciona el archivo EPUB original o una copia empaquetada como EPUB. Cambiar la extensión de un ZIP no basta.</p></details>
 {% endif %}
-</section>
-{% include 'discovery.html' %}
+</section>{% elif targets %}<p><a href="/control?batch=1#import">Subir un lote grande de archivos</a></p>{% endif %}
 <details id="kindle" {{'open' if show_kindle}}><summary>Kindle y envíos · {{'Configurar' if delivery else 'Envío desactivado'}}</summary>
 {% if not delivery %}<aside>Puedes registrar tu Kindle. El envío por correo está desactivado.</aside>{% endif %}
 <section id="devices"><h2>Cuentas y Kindle</h2>

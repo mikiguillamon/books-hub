@@ -7,6 +7,7 @@ import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import httpx
@@ -19,6 +20,8 @@ from src.library.ledger import SCHEMA, Ledger, Problem, job, transition, uid
 from src.library.service import Library
 from src.library.wishes import Wishlist
 from src.library.worker import Worker
+from src.mcp.auth import Grant
+from src.mcp.tools import execute
 from src.providers import Catalog, ProviderError
 from src.providers.normalize import isbn13, normalize_language, ranked
 from src.providers.public import _pin
@@ -163,6 +166,99 @@ def test_cancel_download_and_revoke_after_staging(library):
     assert lib.clients[1].uploads == 0
     with pytest.raises(ProviderError):
         lib.catalog(1).acquire(result)
+
+
+def test_mcp_search_one_source_and_acquire_with_scoped_kindle(library, tmp_path):
+    lib = library
+    _, device = verify(lib)
+    _, other_device = verify(lib, label="other-device")
+    _, foreign = verify(lib, 2)
+    lib.manager.registry.save(
+        1, CFG.model_copy(update={"name": "other", "endpoint": "https://other.example.invalid"}), {}
+    )
+    reader = Grant(1, "reader", "individual", frozenset({"providers:read"}))
+    args = dict(query="Ejemplo", provider="editor", formats=["epub"], availability="acquire")
+    [hit] = execute(lib, reader, "library_find_external", args)["items"]
+    assert hit["action"] == "acquire"
+    [query] = lib.api.call_args_list
+    assert query.args[0].url.host == "publisher.example.invalid"
+    with pytest.raises(ProviderError, match="provider_disabled"):
+        execute(lib, reader, "library_find_external", args | {"provider": "missing"})
+    writer = replace(
+        reader,
+        id="writer",
+        permissions=reader.permissions | {"library:import", "kindle:send"},
+        libraries=frozenset({1}),
+        devices=frozenset({device, foreign}),
+    )
+    lib.grants[writer.id] = writer
+    request = dict(
+        result_id=hit["result_id"],
+        library_id=1,
+        idempotency_key="acquire_sample",
+        delivery="device",
+        device_id=device,
+    )
+    for grant, overrides in [
+        (reader, {}),
+        (replace(writer, permissions=writer.permissions - {"kindle:send"}), {}),
+        (writer, {"library_id": 2}),
+        (writer, {"device_id": other_device}),
+        (writer, {"device_id": foreign}),
+    ]:
+        with pytest.raises(Problem):
+            execute(lib, grant, "library_request_book", request | overrides)
+    with pytest.raises(ProviderError, match="result_not_found"):
+        execute(
+            lib,
+            replace(writer, owner=2, libraries=frozenset({2})),
+            "library_request_book",
+            request | {"library_id": 2, "device_id": foreign},
+        )
+    assert lib.ledger.metrics()["queued"] == 0
+    imported = execute(lib, writer, "library_request_book", request)
+    ident = imported["job_id"]
+    assert execute(lib, writer, "library_request_book", request)["job_id"] == ident
+    with pytest.raises(Problem, match="device_required"):
+        execute(lib, writer, "library_request_book", request | {"delivery": "none"})
+    with lib.ledger.tx() as db:
+        transition(db, job(db, 1, ident), "downloading")
+    lib.ledger.close()
+    lib.ledger = Ledger(tmp_path)
+    for _ in range(4):
+        advance(lib)
+    [delivery] = lib.status(1, ident)["delivery_ids"]
+    assert lib.status(1, delivery)["state"] == "smtp_accepted"
+    assert lib.clients[1].uploads == lib.mailer.send.call_count == 1
+    assert not Worker(lib).tick()
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_mcp_acquisition_without_delivery_or_after_revocation(library, revoke):
+    lib = library
+    _, device = verify(lib)
+    rule = lib.configure(1, "rule", {"device_id": device, "library_id": 1})
+    lib.configure(1, "toggle_rule", {"id": rule})
+    grant = Grant(
+        1, "writer", "individual", frozenset({"providers:read", "library:import", "kindle:send"})
+    )
+    lib.grants[grant.id] = grant
+    args = dict(
+        result_id=ticket(lib),
+        library_id=1,
+        idempotency_key="only_in_library",
+        delivery="none",
+    )
+    imported = execute(lib, grant, "library_request_book", args)
+    if revoke:
+        del lib.grants[grant.id]
+    for _ in range(1 if revoke else 3):
+        advance(lib)
+    status = lib.status(1, imported["job_id"])
+    assert status["state"] == ("failed" if revoke else "ready")
+    assert status["error"] == ("credential_revoked" if revoke else None)
+    assert lib.clients[1].uploads == int(not revoke) and not lib.mailer.send.called
+    assert not Worker(lib).tick()
 
 
 def test_wishes_notification_and_auto(library):
