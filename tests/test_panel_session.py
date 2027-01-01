@@ -266,5 +266,7 @@ def test_one_step_private_delivery_from_panel(integrated, library):
     }
     assert client.post("/control", headers=COOKIE, data=data).status_code == 303
     page = client.get("/control?kindle=1", headers=COOKIE)
-    assert "Activo · Tablet · EPUB y PDF" in page.text and 'value="confirm_all"' not in page.text
+    assert (
+        "Activo · Tablet · EPUB verificado" in page.text and 'value="confirm_all"' not in page.text
+    )
     assert lib.mailer.send.call_count == 1

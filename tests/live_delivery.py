@@ -16,8 +16,8 @@ from src.library.ledger import Ledger, uid
 from src.library.service import Library
 from src.library.worker import Worker
 from src.providers import Catalog, ProviderError
+from tests.epub_sample import synthetic
 from tests.live_cwa import URL, preflight, require
-from tests.live_mcp import synthetic
 
 BASE = "http://127.0.0.1:18080"
 
@@ -116,7 +116,7 @@ def main():
             probe = re.search(r'name="id" value="([a-f0-9]+)">\s*<label>Código de prueba', page)[1]
             form("confirm", id=probe, reason=code)
             del session.headers["Origin"]
-            book = client.search("Ensayo de biblioteca MCP")["items"][0]
+            book = client.search("Ensayo de biblioteca MCP con portada")["items"][0]
             args = dict(device_id=device, book_id=book["id"], idempotency_key=uid())
 
             def call(tool, arguments):

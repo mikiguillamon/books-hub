@@ -171,7 +171,8 @@ def test_smtp_transport(server_tls, monkeypatch, port, result, expected):
         assert message["Message-ID"] == MESSAGE_ID
         (attachment,) = message.iter_attachments()
         assert attachment.get_content_type() == "application/epub+zip"
-        assert attachment.get_filename() == "La canción.epub"
+        assert attachment.get_filename() == "La cancion.epub"
+        assert attachment.get_param("name") == attachment.get_filename()
         assert attachment.get_payload(decode=True) == BOOK
 
 
@@ -197,7 +198,8 @@ def test_pdf_attachment_uses_safe_catalog_title_without_changing_content(monkeyp
     message = BytesParser(policy=policy.default).parsebytes(server.data.call_args.args[0])
     assert message["Subject"] == "Documento personal"
     (attachment,) = message.iter_attachments()
-    assert attachment.get_filename() == "La canción del mar.pdf"
+    assert attachment.get_filename() == "La cancion del mar.pdf"
+    assert attachment.get_param("name") == attachment.get_filename()
     assert attachment.get_content_type() == "application/pdf"
     assert attachment.get_payload(decode=True) == pdf
 

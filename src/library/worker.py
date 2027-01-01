@@ -7,6 +7,7 @@ from src.providers import ProviderError
 
 from .cwa import CWAError
 from .ingest import InvalidBook, digest, store, validate
+from .kindle import check_attachment, payload_id, useful_title
 from .ledger import Problem, job, now, require, transition
 from .mail import attachment_title
 from .service import claim, device, matches
@@ -105,7 +106,13 @@ class Worker:
         client = self.lib.clients[owner]
         if "remote" not in d:
             path = self.ledger.root / "staging" / (d["staged"] + "." + d["format"])
-            require(digest(path.read_bytes()) == d["staged"], "storage_integrity")
+            raw = path.read_bytes()
+            require(digest(raw) == d["staged"], "storage_integrity")
+            if d["format"] == "epub":
+                token = f"{d['library_id']}/{payload_id(raw)}"
+                with self.ledger.tx() as db:
+                    if not claim(db, j, "epub_payload", token):
+                        return
             self.finish(j, "submitting")
             d["remote"] = client.upload(path, d["library_id"])
             return self.finish(j, "processing", delay=3)
@@ -125,7 +132,7 @@ class Worker:
         d["book_id"] = book["id"]
         if d["library_id"] not in book["library_ids"] or not book["title"] or not book["authors"]:
             return self.finish(j, "review", "check_metadata")
-        if d["format"] not in ("pdf", "cbz") and "EPUB" not in book["formats"]:
+        if "EPUB" not in book["formats"]:
             return self.finish(j, "review", "conversion_required")
         d["delivery_ids"] = self.lib.automations(owner, j, book)
         self.finish(j, "ready")
@@ -143,14 +150,22 @@ class Worker:
             book = client.get_book(d["book_id"])
             require(self.lib.can_send(owner, book), "distribution_denied")
             require(book["last_modified"] == d["version"], "version_changed")
+            if not useful_title(book["title"]):
+                return self.finish(j, "review", "check_title")
             title = attachment_title(book["title"], d["book_id"])
-            fmt = "epub" if "EPUB" in book["formats"] and not d.get("prefer_pdf") else "pdf"
-            require(fmt.upper() in book["formats"], "unsupported_format")
+            if "EPUB" not in book["formats"]:
+                return self.finish(j, "review", "conversion_required")
+            fmt = "epub"
             content = validate(
-                client.download(book["id"], fmt.upper(), self.lib.limit), fmt, self.lib.limit
+                client.download(book["id"], "EPUB", self.lib.limit), fmt, self.lib.limit
             )
+            try:
+                check_attachment(content, book)
+            except Problem as exc:
+                return self.finish(j, "review", exc.code)
             checksum = digest(content)
             require(d.get("sha256", checksum) == checksum, "version_changed")
+            payload = payload_id(content)
             store(self.ledger.root, "versions", content, fmt)
         d.update(sha256=checksum, format=fmt)
         with self.ledger.tx() as db:
@@ -162,17 +177,13 @@ class Worker:
                     (owner, d["rule"], target["id"]),
                 ).fetchone()
                 require(rule and matches(rule, d["source"], book), "rule_disabled")
-                if fmt == "pdf":
-                    require(
-                        db.execute(
-                            "SELECT 1 FROM pdf_rules WHERE rule=?", (rule["id"],)
-                        ).fetchone(),
-                        "rule_disabled",
-                    )
             # An account normally needs just one archived copy, even with overlapping rules.
             token = f"{target['account']}/{checksum}"
-            if not d["reason"] and not d["test"] and not claim(db, j, "delivery", token):
-                return
+            if not d["reason"] and not d["test"]:
+                if not claim(db, j, "delivery", token):
+                    return
+                if not claim(db, j, "delivery_payload", f"{target['account']}/{payload}"):
+                    return
             j["attempts"] += 1
             transition(db, j, "sending")
         status = self.lib.mailer.send(target["address"], d["message_id"], fmt, content, title)

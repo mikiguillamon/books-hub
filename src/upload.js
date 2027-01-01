@@ -36,7 +36,7 @@
                     if (state === "ready") {
                         ready++;
                         show("En biblioteca", "ready", book_id);
-                    } else if (error === "cwa_duplicate") {
+                    } else if (error === "cwa_duplicate" || error === "duplicate") {
                         show("Posible duplicado. Comprueba la biblioteca.");
                     } else {
                         show("Revisa el resultado en Actividad antes de repetir.");

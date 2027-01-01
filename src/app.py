@@ -119,10 +119,9 @@ class Panel:
         with self.lib.ledger.tx() as db:
             accounts = db.execute("SELECT * FROM accounts WHERE owner=?", (owner,)).fetchall()
             rules = db.execute(
-                """SELECT r.*,d.label,p.rule IS NOT NULL AS include_pdf
+                """SELECT r.*,d.label
                     FROM rules r JOIN devices d ON r.device=d.id
-                    LEFT JOIN pdf_rules p ON p.rule=r.id
-                                WHERE r.owner=? ORDER BY priority""",
+                    WHERE r.owner=? ORDER BY priority""",
                 (owner,),
             ).fetchall()
             jobs = [

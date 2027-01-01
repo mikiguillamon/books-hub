@@ -18,13 +18,14 @@ from defusedxml.ElementTree import fromstring
 
 from src.library.cwa import CWA, CWAError
 from src.library.ingest import store, validate
+from src.provision import configure_conversion
 
 URL = "http://127.0.0.1:18083"
 FIXTURES = Path(__file__).parent / "fixtures"
 TITLES = {
     "valid.epub": "El viaje de la brújula",
     "repair.epub": "El viento de poniente",
-    "complex.pdf": "Cuaderno del estuario",
+    "complex.pdf": "Cuaderno del arrecife",
     "example.fb2": "La ruta del albatros",
     "example.docx": "El atlas de las mareas",
     "example.mobi": "El faro de invierno",
@@ -105,6 +106,7 @@ def bootstrap(readers, password, stack):
         setup["configured"] and setup["previous"].rstrip("/") == "/calibre-library",
         "Unexpected development catalog",
     )
+    configure_conversion(admin)
     accounts = local_api(admin, "GET", "/admin/users")
     require(
         accounts["total"] == len(accounts["items"])
@@ -251,10 +253,14 @@ def check_epub(data):
 def check_book(name, owner, other, target):
     source = FIXTURES / name
     original = source.read_bytes()
+    if name == "complex.pdf":
+        # A distinct synthetic edition also exercises upgrades of dev libraries
+        # that still have the older PDF-only fixture.
+        original = original.replace(b"Cuaderno del estuario", b"Cuaderno del arrecife")
     suffix = source.suffix[1:]
     with tempfile.TemporaryDirectory(dir=".data") as root:
         preserved = store(Path(root), "original", original, suffix)
-        admitted = Path(root) / name
+        admitted = Path(root) / ("arrecife.pdf" if suffix == "pdf" else name)
         admitted.write_bytes(validate(original, suffix, 10_000_000))
         book_id = upload(owner, admitted, target)
         require(preserved.read_bytes() == original, "Original was changed")
@@ -279,8 +285,9 @@ def check_book(name, owner, other, target):
         require(book["language"] == "spa", f"Missing Spanish language in {name}")
         check_epub(content)
     else:
+        validate(owner.download(book_id, "EPUB", 10_000_000), "epub", 10_000_000)
         require(
-            content == source.read_bytes() and "EPUB" not in book["formats"],
+            content == original and "EPUB" in book["formats"],
             "The PDF must be unchanged",
         )
     check_denial(other, book_id, book, fmt)

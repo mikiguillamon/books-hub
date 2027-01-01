@@ -15,6 +15,7 @@ from src.library.service import Library
 from src.library.worker import Worker
 from src.mcp.tools import execute
 from src.providers import Catalog, ProviderError
+from tests.epub_sample import synthetic
 
 FIX = Path(__file__).parent / "fixtures"
 BOOK = (FIX / "valid.epub").read_bytes()
@@ -52,7 +53,7 @@ class Reader:
         return dict(state="done", book_id=5)
 
     def download(self, *args):
-        return BOOK
+        return synthetic("Ejemplo")
 
     def libraries(self):
         return [dict(id=self.owner, kind="own", is_private=True, can_upload=True)]
@@ -467,7 +468,9 @@ def test_confirm_all_requires_private_proof_then_sends_each_format_once(lib):
     pdf = (FIX / "complex.pdf").read_bytes()
     book = reader.get_book(8) | {"formats": ["EPUB", "PDF"]}
     reader.get_book = Mock(return_value=book)
-    reader.download = Mock(side_effect=lambda _, fmt, limit: pdf if fmt == "PDF" else BOOK)
+    reader.download = Mock(
+        side_effect=lambda _, fmt, limit: pdf if fmt == "PDF" else synthetic("Ejemplo")
+    )
     for fmt in ("epub", "pdf", "pdf"):
         assert (
             len(
@@ -480,28 +483,29 @@ def test_confirm_all_requires_private_proof_then_sends_each_format_once(lib):
             == 1
         )
         advance(lib)
-    assert [c.args[2] for c in lib.mailer.send.call_args_list] == ["epub", "pdf"]
-    assert lib.mailer.send.call_args.args[3] == pdf
-    assert [c.args[4] for c in lib.mailer.send.call_args_list] == ["Ejemplo", "Ejemplo"]
-    assert {c.args[0] for c in lib.mailer.send.call_args_list} == {"ereader@kindle.com"}
+    lib.mailer.send.assert_called_once()
+    assert lib.mailer.send.call_args.args[2] == "epub"
+    assert lib.mailer.send.call_args.args[4] == "Ejemplo"
+    assert lib.mailer.send.call_args.args[0] == "ereader@kindle.com"
+    assert all(call.args[1] == "EPUB" for call in reader.download.call_args_list)
 
 
-def test_pdf_is_opt_in_and_rechecked_at_delivery(lib):
+def test_pdf_only_never_sent_even_with_legacy_rule(lib):
     _, dev = verify(lib)
+    reader = lib.clients[1]
+    book = reader.get_book(1) | {"formats": ["PDF"]}
+    reader.get_book = Mock(return_value=book)
+    reader.download = Mock()
     rule = lib.configure(1, "rule", dict(device_id=dev, library_id=1))
+    with lib.ledger.tx() as db:
+        db.execute("INSERT INTO pdf_rules VALUES(?)", (rule,))
     lib.configure(1, "toggle_rule", dict(id=rule))
     j = {"data": {"library_id": 1, "source": "upload", "format": "pdf"}, "id": uid()}
-    book = lib.clients[1].get_book(1) | {"formats": ["PDF"]}
-    lib.clients[1].get_book = Mock(return_value=book)
-    lib.clients[1].download = Mock(return_value=(FIX / "complex.pdf").read_bytes())
     assert lib.automations(1, j, book) == []
-    broad = lib.configure(1, "rule", dict(device_id=dev, library_id=1, include_pdf="1"))
-    lib.configure(1, "toggle_rule", dict(id=broad))
-    (delivery,) = lib.automations(1, j, book)
-    lib.configure(1, "toggle_rule", dict(id=broad))
-    advance(lib)
-    assert lib.status(1, delivery)["error"] == "rule_disabled"
-    assert not lib.mailer.send.called
+    with pytest.raises(Problem, match="conversion_required"):
+        lib.send(1, uid(), 1, dev)
+    reader.download.assert_not_called()
+    lib.mailer.send.assert_not_called()
 
 
 def test_synthetic_verification_has_valid_epub_identifier():
@@ -515,3 +519,54 @@ def test_synthetic_verification_has_valid_epub_identifier():
         opf = archive.read("package.opf").decode()
         ident = re.search(r'<dc:identifier id="id">([^<]+)</dc:identifier>', opf)[1]
         assert UUID(ident).urn == ident
+
+
+@pytest.mark.parametrize(
+    "title,content,issue",
+    [
+        ("Ejemplo", BOOK, "check_title"),
+        ("Document (2).epub", synthetic("Document (2).epub"), "check_title"),
+        ("Ejemplo", synthetic("Ejemplo", cover=b"\x89PNG\r\n\x1a\n"), "check_cover"),
+        ("document", synthetic("document"), "check_title"),
+        ("Ejemplo", synthetic("Ejemplo", cover=None), "check_cover"),
+        ("Ejemplo", synthetic("Ejemplo", cover=b"wrong"), "check_cover"),
+    ],
+)
+def test_incomplete_edition_stops_before_smtp(lib, title, content, issue):
+    _, dev = verify(lib)
+    reader = lib.clients[1]
+    reader.get_book = Mock(return_value=reader.get_book(1) | {"title": title})
+    reader.download = Mock(return_value=content)
+    ident = lib.send(1, uid(), 1, dev)["job_id"]
+    advance(lib)
+    result = lib.status(1, ident)
+    assert (result["state"], result["error"], result["attempts"]) == ("review", issue, 0)
+    lib.mailer.send.assert_not_called()
+
+
+def test_repacked_epub_not_uploaded_twice(lib):
+    first = lib.start_import(1, uid(), 1)["job_id"]
+    lib.receive(1, first, "first.epub", BOOK)
+    advance(lib)
+    advance(lib)
+    variant = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(BOOK)) as src, zipfile.ZipFile(variant, "w") as out:
+        for name in src.namelist():
+            out.writestr(name, src.read(name).replace(b"library:valid", b"library:changed"))
+    assert variant.getvalue() != BOOK
+    second = lib.start_import(1, uid(), 1)["job_id"]
+    lib.receive(1, second, "new.epub", variant.getvalue())
+    advance(lib)
+    assert lib.status(1, second)["duplicate_of"] == first
+    assert lib.clients[1].uploads == 1
+
+
+def test_repacked_delivery_avoids_duplicate_with_new_metadata(lib):
+    _, dev = verify(lib)
+    first = lib.send(1, uid(), 1, dev)["job_id"]
+    advance(lib)
+    lib.clients[1].download = Mock(return_value=synthetic("Ejemplo", identifier="another"))
+    second = lib.send(1, uid(), 2, dev)["job_id"]
+    advance(lib)
+    assert lib.status(1, second)["duplicate_of"] == first
+    lib.mailer.send.assert_called_once()

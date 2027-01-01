@@ -50,6 +50,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if ticket %}<input type="hidden" name="ticket" value="{{ticket}}"><strong>Subida de un solo uso</strong>{% else %}{{libselect()}}{% endif %}
 <label><strong>1. Selecciona tus libros</strong>
 <small>EPUB, PDF, MOBI, DOCX, FB2 o CBZ · Hasta {{file_limit // 1000000}} MB por archivo.</small>
+<small>Al Kindle solo se envían EPUB con título, autor y portada. Revisa las incidencias en Actividad.</small>
 <input type="file" name="file" accept=".epub,.mobi,.docx,.fb2,.pdf,.cbz" required>
 <small id="batch-hint" hidden>Puedes elegir hasta 50 archivos. Se suben uno a uno y el límite se aplica a cada archivo por separado. Mantén esta página abierta durante la subida.</small></label>
 <button>2. Añadir a mi biblioteca</button></form>
@@ -97,18 +98,22 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if action=='resend' %}<label>Motivo del reenvío<input name="reason" minlength="4" required></label>{% endif %}<button>{{label}}</button></form>
 {% endfor %}{% endif %}</section>
 <section id="rules"><h2>Reglas de envío</h2><p>Se aplican a los libros que añadas a partir de ahora. Solo se envía una copia por cuenta. Las reglas manuales se guardan en pausa.</p>
-{% for r in rules %}<div class="row"><div><strong>{{'Activo' if r.active else 'En pausa'}} · {{r.label}} · {{'EPUB y PDF' if r.include_pdf else 'EPUB'}}</strong><br><small>Biblioteca {{r.library}} · {{r.language or 'Todos los idiomas'}} · {{r.source or 'Cualquier origen'}} · Estante {{r.shelf or 'cualquiera'}} · Prioridad {{r.priority}}</small></div>{{button('toggle_rule',r.id,'Pausar' if r.active else 'Activar envío automático')}}</div>{% endfor %}
+{% for r in rules %}<div class="row"><div><strong>{{'Activo' if r.active else 'En pausa'}} · {{r.label}} · EPUB verificado</strong><br><small>Biblioteca {{r.library}} · {{r.language or 'Todos los idiomas'}} · {{r.source or 'Cualquier origen'}} · Estante {{r.shelf or 'cualquiera'}} · Prioridad {{r.priority}}</small></div>{{button('toggle_rule',r.id,'Pausar' if r.active else 'Activar envío automático')}}</div>{% endfor %}
 {% if devices|selectattr('verified')|list %}<form method="post">{{hidden('rule')}}{{libselect()}}{{destinations(true)}}
 <label>Idioma ISO 639-3<input name="language" maxlength="3" placeholder="spa"></label>
 <label>Origen<select name="source"><option value="">Todos</option><option value="upload">Subida</option><option value="folder">Carpeta autorizada</option></select></label>
 <label>Estante<select name="shelf"><option value="">Todos</option>{% for s in shelves %}<option value="{{s.id}}">{{s.name}}</option>{% endfor %}</select></label>
-<label>Prioridad<input name="priority" type="number" min="0" max="999" value="100"></label><label class="option"><input type="checkbox" name="include_pdf" value="1">Incluir PDF sin convertir</label><button>Guardar regla</button></form>
+<label>Prioridad<input name="priority" type="number" min="0" max="999" value="100"></label><button>Guardar regla</button></form>
 {% else %}<small>Primero confirma la recepción en un dispositivo.</small>{% endif %}</section>
 </details>
 {% set states = dict(queued='En cola', processing='Procesando', submitting='Importando', receiving='Recibiendo', ready='Completado', failed='No se ha completado', review='Requiere revisión', uncertain='Resultado sin confirmar', cancelled='Cancelado', quarantined='En cuarentena', approval='Pendiente de aprobación', awaiting_upload='Esperando archivo', sending='Enviando', smtp_accepted='Aceptado por el servidor de correo', mutating='Aplicando cambios') %}
 <section id="jobs"><div class="row"><h2>Actividad</h2><a href="/control#jobs">Actualizar</a></div>
 {% for j in jobs %}<div class="row"><div><strong>{{{'import':'Importación','send':'Envío','request':'Solicitud'}.get(j.kind,'Cambio')}} · {{'En biblioteca' if j.kind == 'import' and j.state == 'ready' else states.get(j.state,j.state)}}</strong>
 {% if j.error in ('duplicate','cwa_duplicate') %} · Posible duplicado{% endif %}
+{% if j.error == 'conversion_required' %} · Falta la conversión a EPUB. No se ha enviado.{% endif %}
+{% if j.error == 'check_title' %} · Revisa el título del libro y del adjunto. No se ha enviado.{% endif %}
+{% if j.error == 'check_author' %} · Falta el autor en el EPUB. No se ha enviado.{% endif %}
+{% if j.error == 'check_cover' %} · Revisa la portada incluida en el EPUB. No se ha enviado.{% endif %}
 {% if j.data.book_id %} · {% if integrated %}<a href="/book/{{j.data.book_id}}">Abrir libro {{j.data.book_id}}</a>{% else %}Libro {{j.data.book_id}}{% endif %}{% endif %}
 {% if j.data.receipt %} · Recepción confirmada{% endif %}<details><summary>Detalles</summary><small>{{j.id}} {{j.error or ''}}</small></details></div>
 {% if j.state=='approval' %}<pre>{{j.data|tojson(indent=2)}}</pre>{{button('approve',j.id,'Aprobar cambio','danger')}}{% endif %}
@@ -119,7 +124,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if delivery and targets|length == 1 and targets[0].kind=='own' and targets[0].is_private and not rules %}
 <input type="hidden" name="library_id" value="{{targets[0].id}}">
 <button name="action" value="confirm" class="quiet">Solo verificar</button>
-<button name="action" value="confirm_all">Verificar y enviar los nuevos EPUB y PDF a este Kindle</button>
+<button name="action" value="confirm_all">Verificar y enviar los nuevos EPUB verificados a este Kindle</button>
 {% else %}<button name="action" value="confirm">Verificar Kindle</button>{% endif %}</form>
 {% endfor %}{% else %}{{button('confirm',j.id,'He recibido el libro','')}}{% endif %}{% endif %}
 {% if j.state=='uncertain' %}<form method="post">{{hidden('reconcile',j.id)}}<label>Resultado de la comprobación<input name="reason" required minlength="4" maxlength="200"></label><button class="quiet">Cerrar sin repetir</button></form>{% endif %}

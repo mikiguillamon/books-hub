@@ -21,6 +21,16 @@ def attachment_title(title, book_id):
     return safe.encode()[:140].decode(errors="ignore").rstrip(" .")
 
 
+def transport_filename(title, fmt):
+    # Some receivers ignore RFC 2231 continuations. Keep both MIME names
+    # identical and ASCII where possible. Preserve the full Unicode OPF title.
+    ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    stem = " ".join(re.sub(r"[^a-zA-Z0-9 ._()-]", " ", ascii_title).split()).strip(" .")
+    if not any(c.isalnum() for c in stem):
+        stem = title
+    return f"{stem}.{fmt}"
+
+
 def classify(code):
     if not 400 <= code < 600:
         return "uncertain"
@@ -48,13 +58,16 @@ class Mailer:
         message["Message-ID"] = message_id
         message["Subject"] = "Documento personal"
         message.set_content("Documento de la biblioteca personal.")
+        filename = transport_filename(title, fmt)
         message.add_attachment(
             content,
             maintype="application",
             subtype="epub+zip" if fmt == "epub" else "pdf",
-            filename=f"{title}.{fmt}",
+            filename=filename,
         )
-        wire = message.as_bytes()
+        attachment = next(message.iter_attachments())
+        attachment.set_param("name", filename, header="Content-Type")
+        wire = message.as_bytes(policy=SMTP.clone(max_line_length=240))
         if len(wire) > self.limit:
             return "too_large"
         client = None

@@ -45,6 +45,32 @@ def api(client, method, path, **kwargs):
         return client._json(method, path, **kwargs)
 
 
+def configure_conversion(admin):
+    """Apply via CWA only. Retain the source on the same book after conversion."""
+    path = "/cwa/settings"
+    settings = api(admin, "GET", path)["settings"]
+    inputs = {"pdf", "cbz", "fb2", "docx", "mobi"}
+    changes = {
+        "auto_convert": True,
+        "auto_convert_target_format": "epub",
+        "auto_convert_ignored_formats": sorted(
+            set(settings["auto_convert_ignored_formats"]) - inputs
+        ),
+        "auto_convert_retained_formats": sorted(
+            set(settings["auto_convert_retained_formats"]) | {"epub", "pdf", "cbz"}
+        ),
+    }
+    if any(settings[k] != v for k, v in changes.items()):
+        settings = api(admin, "PATCH", path, json=changes)["settings"]
+    check(
+        settings["auto_convert"]
+        and settings["auto_convert_target_format"] == "epub"
+        and not inputs.intersection(settings["auto_convert_ignored_formats"])
+        and {"pdf", "cbz"} <= set(settings["auto_convert_retained_formats"]),
+        "Conversion settings not applied",
+    )
+
+
 def install():
     reader, password, shelf_password, key = credentials(os.environ)
     with (
@@ -88,6 +114,7 @@ def install():
             len(shelf.get("admin/users").raise_for_status().json()) == 1, "Shelfmark setup failed"
         )
     with closing(CWA(URL, "admin", password, expected_user_id=1)) as admin:
+        configure_conversion(admin)
         account = api(
             admin,
             "POST",

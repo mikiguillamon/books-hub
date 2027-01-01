@@ -1,18 +1,17 @@
 """Private, synthetic dev-only SDK and browserless HTTP acceptance."""
 
 import asyncio
-import io
 import json
 import os
 import re
-import zipfile
 
 import httpx
 import httpx2
 
 from mcp import Client
 from src.library.ledger import uid
-from tests.live_cwa import FIXTURES, preflight, require
+from tests.epub_sample import synthetic
+from tests.live_cwa import preflight, require
 
 BASE = "http://127.0.0.1:18080"
 
@@ -35,19 +34,6 @@ async def call(client, tool, error=False, **args):
     require(bool(response.is_error) == error, f"{tool}: unexpected result")
     require("correlation_id" in response.structured_content, "missing correlation ID")
     return response.structured_content["error" if error else "result"]
-
-
-def synthetic(title="Ensayo de biblioteca MCP", identifier="smoke"):
-    out = io.BytesIO()
-    with zipfile.ZipFile(FIXTURES / "valid.epub") as src, zipfile.ZipFile(out, "w") as archive:
-        for entry in src.namelist():
-            archive.writestr(
-                entry,
-                src.read(entry)
-                .replace("El viaje de la brújula".encode(), title.encode())
-                .replace(b"library:valid", f"library:{identifier}".encode()),
-            )
-    return out.getvalue()
 
 
 async def main():
@@ -76,7 +62,7 @@ async def main():
             library = next(
                 lib for lib in (await call(writer, "list"))["libraries"] if lib["kind"] == "own"
             )
-            params = dict(library_id=library["id"], idempotency_key="dev-upload-mcp-001")
+            params = dict(library_id=library["id"], idempotency_key="dev-upload-mcp-cover-001")
             ticket = await call(writer, "import", **params)
             if ticket["state"] == "awaiting_upload":
                 url = ticket["upload_url"]
@@ -110,10 +96,12 @@ async def main():
                     break
                 await asyncio.sleep(3)
             require(status["state"] == "ready", f"import {status['state']} {status['error']}")
-            found = await call(writer, "search", query="Ensayo de biblioteca MCP")
+            found = await call(writer, "search", query="Ensayo de biblioteca MCP con portada")
             require(found["items"] and found["items"][0]["id"] == status["book_id"], "search")
             require(
-                not (await call(reader, "search", query="Ensayo de biblioteca MCP"))["items"],
+                not (await call(reader, "search", query="Ensayo de biblioteca MCP con portada"))[
+                    "items"
+                ],
                 "data leak",
             )
             require(

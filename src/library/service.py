@@ -135,8 +135,6 @@ class Library:
                     "INSERT INTO rules VALUES(?,?,?,?,?,?,?,?,0)",
                     (ident, owner, target, library, lang, source, shelf, priority),
                 )
-                if form.get("include_pdf") == "1":
-                    db.execute("INSERT INTO pdf_rules VALUES(?)", (ident,))
             elif action == "toggle_rule":
                 ident = form["id"]
                 rule = db.execute(
@@ -229,7 +227,6 @@ class Library:
         rule=None,
         version=None,
         source=None,
-        prefer_pdf=False,
     ):
         require(self.mailer.enabled, "delivery_disabled")
         if test:
@@ -238,21 +235,10 @@ class Library:
         else:
             book = self.clients[owner].get_book(book_id)
             require(self.can_send(owner, book), "distribution_denied")
-            require({"EPUB", "PDF"}.intersection(book["formats"]), "unsupported_format")
+            require("EPUB" in book["formats"], "conversion_required")
         params = dict(book_id=book_id, device_id=device_id, test=test, reason=reason, rule=rule)
         with self.ledger.tx() as db:
             target = device(db, owner, device_id, verified=not test)
-            if rule and (prefer_pdf or "EPUB" not in book["formats"]):
-                require(
-                    prefer_pdf
-                    and "PDF" in book["formats"]
-                    and db.execute(
-                        """SELECT 1 FROM pdf_rules p JOIN rules r ON r.id=p.rule
-                       WHERE r.id=? AND r.owner=? AND r.device=? AND r.active=1""",
-                        (rule, owner, device_id),
-                    ).fetchone(),
-                    "unsupported_format",
-                )
             if test:
                 require(not target["verified"])
                 require(
@@ -268,7 +254,6 @@ class Library:
                 params,
                 account=target["account"],
                 source=source,
-                prefer_pdf=prefer_pdf,
                 version=version or book["last_modified"],
                 message_id=make_msgid(domain=self.mailer.sender.split("@")[-1]),
             )
@@ -336,7 +321,6 @@ class Library:
                             "INSERT INTO rules VALUES(?,?,?,?, '', '', 0, 100, 1)",
                             (rule_id, owner, d["id"], auto_library),
                         )
-                        db.execute("INSERT INTO pdf_rules VALUES(?)", (rule_id,))
                         event(db, owner, rule_id, "auto_delivery_enabled")
                 data["receipt"] = now()
                 transition(db, j, state)
@@ -347,7 +331,10 @@ class Library:
             elif action == "cancel":
                 require(state in ("approval", "awaiting_upload", "failed", "review", "queued"))
                 if j["kind"] == "import" and "remote" not in data and state in ("queued", "failed"):
-                    db.execute("DELETE FROM claims WHERE job=? AND category='import'", (ident,))
+                    db.execute(
+                        "DELETE FROM claims WHERE job=? AND category IN ('import','epub_payload')",
+                        (ident,),
+                    )
                 transition(db, j, "cancelled")
             elif action == "reconcile":
                 require(state == "uncertain" and 4 <= len(reason.strip()) <= 200, "reason_required")
@@ -367,21 +354,19 @@ class Library:
 
     def automations(self, owner, j, book):
         data = j["data"]
-        pdf = data["format"] == "pdf"
         if (
             not self.mailer.enabled
             or not self.can_send(owner, book)
-            or ("PDF" if pdf else "EPUB") not in book["formats"]
-            or data["format"] == "cbz"
+            or "EPUB" not in book["formats"]
         ):
             return []
         with self.ledger.tx() as db:
             rules = db.execute(
                 """SELECT r.*,d.account FROM rules r JOIN devices d ON d.id=r.device
               WHERE r.active=1 AND r.owner=? AND d.owner=? AND d.verified IS NOT NULL AND d.enabled=1
-              AND r.library=? AND (?=0 OR EXISTS (SELECT 1 FROM pdf_rules WHERE rule=r.id))
+              AND r.library=?
               ORDER BY r.priority,r.id""",
-                (owner, owner, data["library_id"], pdf),
+                (owner, owner, data["library_id"]),
             ).fetchall()
         sent = {}
         for rule in rules:
@@ -396,7 +381,6 @@ class Library:
                 rule=rule["id"],
                 source=data["source"],
                 version=book["last_modified"],
-                prefer_pdf=pdf,
             )
             sent[rule["account"]] = result["job_id"]
         return list(sent.values())
