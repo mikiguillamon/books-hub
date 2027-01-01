@@ -8,6 +8,8 @@ Catálogo privado en Calibre-Web Automated, solicitudes en Shelfmark y un servic
 
 Con el [acceso integrado](docs/infra.md#una-sola-sesión-de-lector), inicia sesión en la biblioteca, entra en **Añadir libros y Kindle**, elige los archivos y pulsa **Añadir a mi biblioteca**. Cuando aparezca **En biblioteca** puedes abrir el libro directamente. El envío automático requiere una regla activa y un dispositivo verificado.
 
+Puedes [buscar libros](docs/providers.md) sin salir de tu cuenta de lector. Para las próximas importaciones, [activa el envío automático a tu Kindle](docs/kindle-onboarding.md#activar-todos-los-envíos-a-un-kindle) con el código del documento de prueba.
+
 ## Arranque local
 
 Necesitas Docker Engine con BuildKit, Compose v2 o posterior, Git, Make, Node.js 22 para probar el formulario y [uv](https://docs.astral.sh/uv/). Python 3.14 se selecciona desde el proyecto. Reserva unos 6 GiB de RAM y espacio para las imágenes y el corpus. Las pruebas usan libros sintéticos y mantienen desactivada la salida SMTP.

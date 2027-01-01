@@ -141,7 +141,7 @@ class Worker:
             book = client.get_book(d["book_id"])
             require(self.lib.can_send(owner, book), "distribution_denied")
             require(book["last_modified"] == d["version"], "version_changed")
-            fmt = "epub" if "EPUB" in book["formats"] else "pdf"
+            fmt = "epub" if "EPUB" in book["formats"] and not d.get("prefer_pdf") else "pdf"
             require(fmt.upper() in book["formats"], "unsupported_format")
             content = validate(
                 client.download(book["id"], fmt.upper(), self.lib.limit), fmt, self.lib.limit
@@ -159,6 +159,13 @@ class Worker:
                     (owner, d["rule"], target["id"]),
                 ).fetchone()
                 require(rule and matches(rule, d["source"], book), "rule_disabled")
+                if fmt == "pdf":
+                    require(
+                        db.execute(
+                            "SELECT 1 FROM pdf_rules WHERE rule=?", (rule["id"],)
+                        ).fetchone(),
+                        "rule_disabled",
+                    )
             # An account normally needs just one archived copy, even with overlapping rules.
             token = f"{target['account']}/{checksum}"
             if not d["reason"] and not d["test"] and not claim(db, j, "delivery", token):

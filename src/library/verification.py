@@ -2,6 +2,8 @@
 
 import io
 import secrets
+from datetime import UTC, datetime
+from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .ingest import digest
@@ -20,10 +22,10 @@ def challenge():
             "package.opf",
             f"""<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-            <dc:identifier id="id">urn:uuid:{secrets.token_hex(16)}</dc:identifier>
+            <dc:identifier id="id">{uuid4().urn}</dc:identifier>
             <dc:title>Verificación de biblioteca</dc:title><dc:language>es</dc:language>
             <dc:creator>Biblioteca personal</dc:creator>
-            <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+            <meta property="dcterms:modified">{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}</meta>
           </metadata>
           <manifest><item id="page" href="code.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest>
           <spine><itemref idref="page"/></spine></package>""",

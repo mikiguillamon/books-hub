@@ -18,13 +18,22 @@ Elige **Añadir libros y Kindle** para que se apliquen las validaciones y las re
 
 Una importación en `review` exige comprobar el historial y las coincidencias en CWA. Una entrada en `quarantined` no llega al catálogo. No cambies la extensión para forzar su paso. Usa una nueva copia válida. Si una edición comparte título, autor o ISBN con otra, decide después de comparar idioma y edición. Compartir una biblioteca nunca activa una regla del otro lector.
 
+## Activar todos los envíos a un Kindle
+
+1. En [Preferencias de Amazon](https://digprjsurvey.amazon.com/csad/help/node/GX9XLEVV8G4DB28H), añade el remitente del servicio a la lista de correos autorizados para documentos personales. Elige la cuenta Amazon del Kindle.
+2. En **Kindle y envíos** elige el dispositivo físico y pulsa **Enviar prueba**. Espera al documento *Verificación de biblioteca*. Si el correo aparece aceptado pero aún no ves el documento, comprueba los avisos de Amazon y sincroniza el Kindle antes de reintentar.
+3. En **Actividad** pulsa **Actualizar**. Comprueba el nombre del dispositivo junto al campo. Escribe ahí los 12 caracteres del documento y pulsa **Verificar y enviar los nuevos EPUB y PDF a este Kindle**. La opción aparece con una única biblioteca de destino personal privada y sin reglas previas. **Solo verificar** deja el envío automático desactivado.
+4. Comprueba que la regla figure como **Activo**. Puedes pausarla desde **Kindle y envíos**. Importa después tus libros por **Añadir libros y Kindle**. La regla se aplica a nuevas importaciones completadas y válidas. Las que ya terminaron necesitan un envío manual.
+
+Se conserva el PDF tal cual. Un libro que llegue como EPUB o se convierta a EPUB se envía en ese formato. Se excluyen CBZ, archivos en cuarentena o en revisión y mensajes que excedan los límites del servicio. No hace falta duplicar la regla para la app móvil de una misma cuenta.
+
 ## Configurar una cuenta y varios dispositivos
 
 1. En Amazon abre **Gestionar contenido y dispositivos → Preferencias → Configuración de documentos personales**. Comprueba la dirección Send to Kindle y añade el remitente autorizado del servicio en cada cuenta. Revisa la opción de archivado y las preferencias de sincronización.
 2. En **Kindle y envíos → Cuentas y Kindle**, crea una etiqueta por cuenta Amazon. Añade cada dispositivo a la cuenta correcta, con un nombre distinto y su dirección. Esta versión admite direcciones `@kindle.com`. Los cambios de dirección se hacen desactivando el destino anterior y verificando uno nuevo.
 3. Pide **Enviar prueba** cuando el administrador haya activado el canal. El servicio crea un EPUB de verificación sin contenido de tu biblioteca. Introduce en **Actividad** el código de doce caracteres que contiene. Caduca a las 24 horas. El intervalo mínimo entre nuevas pruebas de ese destino es cinco minutos.
 4. Una vez verificado, usa **Enviar libro** con el ID que muestra CWA o solicita el envío por MCP. Si el mismo archivo ya se envió a la misma cuenta, el servicio evita otra copia. Usa **Reenviar expresamente** con motivo cuando sea necesario. Al desactivar y volver a activar un Kindle, vuelve a verificarlo y revisa sus reglas.
-5. Crea una regla por destino. Escoge biblioteca, origen y, si conviene, un estante o idioma de tres letras como `spa`. Una prioridad 10 gana a una 20. Si dos dispositivos comparten cuenta, solo se selecciona uno por importación. Para dos cuentas distintas crea dos reglas. Pulsa **Activar envío automático** de forma expresa. Los PDF se envían manualmente. CBZ se conserva para el catálogo.
+5. Crea una regla por destino. Escoge biblioteca, origen y, si conviene, un estante o idioma de tres letras como `spa`. Una prioridad 10 gana a una 20. Si dos dispositivos comparten cuenta, solo se selecciona uno por importación. Para dos cuentas distintas crea dos reglas. Pulsa **Activar envío automático** de forma expresa. Para una regla manual marca **Incluir PDF sin convertir** si quieres enviarlos automáticamente. Las reglas anteriores conservan el envío exclusivo de EPUB. CBZ se conserva para el catálogo.
 
 Las reglas evalúan el estado del libro al terminar su importación por el servicio. Añadirlo después a un estante o editar el idioma no dispara otro envío. Una regla de estante solo coincide si el libro ya pertenece al estante en ese momento. Un perfil sin idioma no cumple una regla que lo exija. Para bibliotecas compartidas hace falta una autorización adicional del operador en `shared_delivery`.
 

@@ -58,3 +58,8 @@ Buscar cada herramienta en el servidor personal, pedir la descripción del nombr
 ```
 
 El enlace solo funciona durante 15 minutos y exige sesión del mismo lector. Con `BOOKS_ORIGIN` utiliza la sesión del catálogo y en los demás casos usa el panel privado. El usuario elige un archivo local. El servicio no accede al sandbox de ChatGPT. Tras enviar, consultar el nuevo trabajo y repetir la llamada con la misma clave para comprobar la deduplicación. Desde otra identidad, repetir búsqueda y consulta de estado y verificar que no obtiene datos. Con la clave de lectura, comprobar que el envío no aparece y que su llamada se deniega. Registrar solo códigos y correlaciones. Probar con un destino físico exclusivamente cuando el propietario haya autorizado el envío.
+
+
+### Resultados de catálogos públicos
+
+Con [catálogos autorizados](providers.md), `library_find_external` devuelve entradas `action=visit` con una URL de ficha. Estas fichas solo admiten consulta. No se aceptan en `library_request_book`. Para buscarlas omite los filtros de idioma y formato, ya que las fichas no garantizan la existencia de una edición concreta. Solo las entradas `request` o `acquire` usan el circuito de solicitud o importación.

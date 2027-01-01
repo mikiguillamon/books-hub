@@ -434,3 +434,80 @@ Worker(lib).tick()
     assert lib.status(1, ticket)["state"] == "ready"
     assert not Worker(lib).tick()
     lib.mailer.send.assert_not_called()
+
+
+def test_confirm_all_requires_private_proof_then_sends_each_format_once(lib):
+    account = lib.configure(1, "account", {"label": "Personal"})
+    kindle, ios = [
+        lib.configure(
+            1, "device", dict(account=account, label=label, address=label + "@kindle.com")
+        )
+        for label in ("ereader", "ios")
+    ]
+    proof = lib.send(1, uid(), None, kindle, test=True)["job_id"]
+    advance(lib)
+    with zipfile.ZipFile(io.BytesIO(lib.mailer.send.call_args.args[3])) as z:
+        code = re.search(rb"<strong>([A-F0-9]+)</strong>", z.read("code.xhtml"))[1].decode()
+    lib.mailer.send.reset_mock()
+    for expected, library, token in (("distribution_denied", 2, code), ("invalid_code", 1, "BAD")):
+        with pytest.raises(Problem, match=expected):
+            lib.decide(1, proof, "confirm", token, auto_library=library)
+    assert not any(d["verified"] for d in lib.devices(1))
+    with lib.ledger.tx() as db:
+        assert not db.execute("SELECT id FROM rules").fetchall()
+    lib.decide(1, proof, "confirm", code, auto_library=1)
+    with pytest.raises(Problem):
+        lib.decide(1, proof, "confirm", code, auto_library=1)
+    assert not next(d for d in lib.devices(1) if d["id"] == ios)["verified"]
+    assert not lib.mailer.send.called
+    reader = lib.clients[1]
+    pdf = (FIX / "complex.pdf").read_bytes()
+    book = reader.get_book(8) | {"formats": ["EPUB", "PDF"]}
+    reader.get_book = Mock(return_value=book)
+    reader.download = Mock(side_effect=lambda _, fmt, limit: pdf if fmt == "PDF" else BOOK)
+    for fmt in ("epub", "pdf", "pdf"):
+        assert (
+            len(
+                lib.automations(
+                    1,
+                    {"data": {"library_id": 1, "source": "upload", "format": fmt}, "id": uid()},
+                    book,
+                )
+            )
+            == 1
+        )
+        advance(lib)
+    assert [c.args[2] for c in lib.mailer.send.call_args_list] == ["epub", "pdf"]
+    assert lib.mailer.send.call_args.args[3] == pdf
+    assert {c.args[0] for c in lib.mailer.send.call_args_list} == {"ereader@kindle.com"}
+
+
+def test_pdf_is_opt_in_and_rechecked_at_delivery(lib):
+    _, dev = verify(lib)
+    rule = lib.configure(1, "rule", dict(device_id=dev, library_id=1))
+    lib.configure(1, "toggle_rule", dict(id=rule))
+    j = {"data": {"library_id": 1, "source": "upload", "format": "pdf"}, "id": uid()}
+    book = lib.clients[1].get_book(1) | {"formats": ["PDF"]}
+    lib.clients[1].get_book = Mock(return_value=book)
+    lib.clients[1].download = Mock(return_value=(FIX / "complex.pdf").read_bytes())
+    assert lib.automations(1, j, book) == []
+    broad = lib.configure(1, "rule", dict(device_id=dev, library_id=1, include_pdf="1"))
+    lib.configure(1, "toggle_rule", dict(id=broad))
+    (delivery,) = lib.automations(1, j, book)
+    lib.configure(1, "toggle_rule", dict(id=broad))
+    advance(lib)
+    assert lib.status(1, delivery)["error"] == "rule_disabled"
+    assert not lib.mailer.send.called
+
+
+def test_synthetic_verification_has_valid_epub_identifier():
+    from uuid import UUID
+
+    from src.library.verification import challenge
+
+    _, payload = challenge()
+    assert validate(payload, "epub", 1000000) == payload
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        opf = archive.read("package.opf").decode()
+        ident = re.search(r'<dc:identifier id="id">([^<]+)</dc:identifier>', opf)[1]
+        assert UUID(ident).urn == ident

@@ -3,22 +3,22 @@
   "platform": "linux/arm64",
   "images": {
     "bridge": {
-      "image_id": "sha256:a150db87e14dfbd907ec814dbe461221ffa75b1a9a67f4dac745868c0ed55520",
-      "scanned_at": "2027-01-01T00:22:06.625698233Z",
+      "image_id": "sha256:5df7000ba6a72a88a32446015cccfc499cf95392178660e03cbe9b036c67758a",
+      "scanned_at": "2027-01-01T01:00:00.302672969Z",
       "counts": {},
       "high_ids": [],
       "blocking": []
     },
     "edge": {
       "image_id": "sha256:dc7ad4d14a0e52446bea23abd8e66c3ecc07a0e17dc5b7475bd98fc0502376bd",
-      "scanned_at": "2027-01-01T00:22:07.467419301Z",
+      "scanned_at": "2027-01-01T01:00:01.069181366Z",
       "counts": {},
       "high_ids": [],
       "blocking": []
     },
     "cwa": {
       "image_id": "sha256:e5cdad41e0521e26313f085029dc77c5933da98c300a2df5d214793b4e202688",
-      "scanned_at": "2027-01-01T00:22:12.578750135Z",
+      "scanned_at": "2027-01-01T01:00:05.392250507Z",
       "counts": {
         "LOW": 249,
         "HIGH": 94,
@@ -71,7 +71,7 @@
     },
     "shelfmark": {
       "image_id": "sha256:2d02f72b108904d2ec485fcd7e0b401b677cf8d2f71cbbf5bbf16a081f9054bd",
-      "scanned_at": "2027-01-01T00:22:14.179127126Z",
+      "scanned_at": "2027-01-01T01:00:06.814412486Z",
       "counts": {
         "LOW": 107,
         "HIGH": 52,
@@ -101,14 +101,14 @@
     },
     "mcp-relay": {
       "image_id": "sha256:b0c7e245f6b367dd8a629323059c303b6c35aeacdba1a4e6c5cf630970e44b00",
-      "scanned_at": "2027-01-01T00:22:15.235504039Z",
+      "scanned_at": "2027-01-01T01:00:07.791844205Z",
       "counts": {},
       "high_ids": [],
       "blocking": []
     },
     "panel-tunnel": {
       "image_id": "sha256:e859653c56049aca515eea5fbc6ca5a2166f9ee90d10d8ecc0add87fc9511221",
-      "scanned_at": "2027-01-01T00:22:18.151179609Z",
+      "scanned_at": "2027-01-01T01:00:10.761605009Z",
       "counts": {
         "HIGH": 1,
         "MEDIUM": 9,
@@ -121,7 +121,7 @@
     },
     "backup": {
       "image_id": "sha256:ac31096e37a5ded7e75b0ce3febad221659d3c1c3f471c0d58aee3a682e6f2c1",
-      "scanned_at": "2027-01-01T00:22:19.190583083Z",
+      "scanned_at": "2027-01-01T01:00:11.734460037Z",
       "counts": {},
       "high_ids": [],
       "blocking": []

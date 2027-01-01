@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS rules(
  id TEXT PRIMARY KEY, owner INTEGER NOT NULL, device TEXT REFERENCES devices(id),
  library INTEGER, language TEXT, source TEXT, shelf INTEGER, priority INTEGER,
  active INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS pdf_rules(
+ rule TEXT PRIMARY KEY REFERENCES rules(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS jobs(
  id TEXT PRIMARY KEY, owner INTEGER NOT NULL, kind TEXT, idem TEXT, fingerprint TEXT,
  state TEXT NOT NULL, data TEXT NOT NULL, created INTEGER, changed INTEGER,

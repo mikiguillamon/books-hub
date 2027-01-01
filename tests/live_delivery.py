@@ -113,9 +113,7 @@ def main():
             with zipfile.ZipFile(io.BytesIO(mail.send.call_args.args[3])) as z:
                 code = re.search(rb"<strong>([A-F0-9]+)</strong>", z.read("code.xhtml"))[1].decode()
             page = session.get("/control").text
-            probe = re.search(
-                r'name="action" value="confirm".*?name="id" value="([a-f0-9]+)"', page
-            )[1]
+            probe = re.search(r'name="id" value="([a-f0-9]+)">\s*<label>Código de prueba', page)[1]
             form("confirm", id=probe, reason=code)
             del session.headers["Origin"]
             book = client.search("Ensayo de biblioteca MCP")["items"][0]

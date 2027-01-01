@@ -247,3 +247,101 @@ def test_request_survives_restart_without_resubmission(tmp_path, timeout, state)
         assert api.calls.count(("POST", "/api/requests")) == 1
     finally:
         lib.ledger.close()
+
+
+def test_public_search_metadata_only_with_isolated_failure():
+    def api(request):
+        assert request.method == "GET" and not any(
+            k in request.headers for k in ("authorization", "cookie", "x-api-key")
+        )
+        if request.url.host == "openlibrary.org":
+            assert request.url.params["q"] == "Ejemplo" and request.url.params["page"] == "1"
+            return httpx.Response(
+                200,
+                json={
+                    "docs": [
+                        {"key": "/works/OL22W", "title": "Obra", "author_name": ["Una autora"]},
+                        {"key": "https://other.invalid", "title": "Untrusted"},
+                    ],
+                    "numFound": 11,
+                },
+            )
+        assert request.url.host == "www.gutenberg.org"
+        assert request.url.params["start_index"] == "1"
+        return httpx.Response(
+            200,
+            content=b"""<feed xmlns="http://www.w3.org/2005/Atom">
+        <entry><id>https://www.gutenberg.org/ebooks/12.opds</id><title>Obra</title>
+        <content>Un autor</content><link href="https://untrusted.invalid/"/></entry>
+        <entry><id>http://untrusted.invalid/9.opds</id><title>X</title></entry></feed>""",
+        )
+
+    cat = Catalog(
+        None,
+        None,
+        100,
+        public_catalogs=("openlibrary", "gutenberg"),
+        transport=httpx.MockTransport(api),
+    )
+    assert not any(cat.health().values())
+    result = cat.search("Ejemplo")
+    assert result["next_cursor"] == 1 and all(cat.health().values())
+    assert [r["url"] for r in result["items"]] == [
+        "https://openlibrary.org/works/OL22W",
+        "https://www.gutenberg.org/ebooks/12",
+    ]
+    assert all(r["action"] == "visit" for r in result["items"])
+    for item in result["items"]:
+        for fn in (cat.resolve, cat.request, cat.acquire):
+            with pytest.raises(ProviderError, match="unsupported_operation"):
+                fn(item["result_id"])
+    assert cat.search("Ejemplo", formats=["epub"])["items"] == []
+    with pytest.raises(ProviderError):
+        Catalog(None, None, 100, public_catalogs=("other",))
+
+    def partial(request):
+        return (
+            api(request)
+            if request.url.host == "openlibrary.org"
+            else httpx.Response(302, headers={"Location": "https://other.invalid"})
+        )
+
+    cat = Catalog(
+        None,
+        None,
+        100,
+        public_catalogs=("openlibrary", "gutenberg"),
+        transport=httpx.MockTransport(partial),
+    )
+    found = cat.search("Ejemplo")
+    assert len(found["items"]) == 1 and found["unavailable"] == ["gutenberg"]
+
+
+def test_catalog_dns_restrictions_and_xml_limits(monkeypatch):
+    import socket
+
+    from src.providers.public import _pin
+
+    def answer(ip):
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [(0, 0, 0, "", (ip, 443))])
+
+    req = httpx.Request("GET", "https://openlibrary.org/search.json")
+    for address in ("127.0.0.1", "169.254.169.254", "::1", "fc00::1", "192.0.2.1"):
+        answer(address)
+        with pytest.raises(ProviderError):
+            _pin(req)
+    answer("1.1.1.1")
+    _pin(req)
+    assert (
+        req.url.host == "1.1.1.1"
+        and req.extensions["sni_hostname"] == req.headers["host"] == "openlibrary.org"
+    )
+    for payload in (b"<!DOCTYPE feed><feed/>", b"[" * 5000, b"x" * 1000001):
+        cat = Catalog(
+            None,
+            None,
+            1,
+            public_catalogs=("gutenberg",),
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, content=payload)),
+        )
+        assert cat.search("test")["unavailable"] == ["gutenberg"]

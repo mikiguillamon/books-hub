@@ -10,7 +10,7 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from jinja2 import Environment, FileSystemLoader
@@ -119,7 +119,9 @@ class Panel:
         with self.lib.ledger.tx() as db:
             accounts = db.execute("SELECT * FROM accounts WHERE owner=?", (owner,)).fetchall()
             rules = db.execute(
-                """SELECT r.*,d.label FROM rules r JOIN devices d ON r.device=d.id
+                """SELECT r.*,d.label,p.rule IS NOT NULL AS include_pdf
+                    FROM rules r JOIN devices d ON r.device=d.id
+                    LEFT JOIN pdf_rules p ON p.rule=r.id
                                 WHERE r.owner=? ORDER BY priority""",
                 (owner,),
             ).fetchall()
@@ -145,11 +147,37 @@ class Panel:
             shelves=shelves,
             offline=offline,
             delivery=self.lib.mailer.enabled,
-            providers=self.lib.catalogs[owner].health() if owner in self.lib.catalogs else {},
+            providers=self.lib.catalogs[owner].capabilities() if owner in self.lib.catalogs else {},
         )
 
     def perform(self, owner, form, filedata):
         action = form["action"]
+        if action == "search":
+            query = form["query"].strip()
+            require(0 < len(query) <= 160 and query.isprintable(), "invalid_query")
+            if form["source"] == "catalog":
+                cursor = int(form.get("cursor", "0"))
+                return dict(
+                    query=query, results=self.lib.catalog(owner).search(query, cursor=cursor)
+                )
+            # The reader chooses a site before leaving Books. No server-side fetch,
+            # external cookies, API keys, or automatic forwarding to either site.
+            require(form["source"] == "links", "invalid_input")
+            return dict(
+                query=query,
+                links=[
+                    ("Open Library", "https://openlibrary.org/search?" + urlencode({"q": query})),
+                    (
+                        "Project Gutenberg",
+                        "https://www.gutenberg.org/ebooks/search/?" + urlencode({"query": query}),
+                    ),
+                ],
+            )
+        if action == "choose_book":
+            result_id = form["result_id"]
+            require(isinstance(result_id, str) and 1 <= len(result_id) <= 180, "invalid_input")
+            self.lib.catalog(owner).resolve(result_id)
+            return self.lib.start_import(owner, form["key"], int(form["library_id"]), result_id)
         if action == "progress":
             ids = form["ids"].split(",")
             require(1 <= len(ids) <= 50 and all(map(uid_safe, ids)), "invalid_input")
@@ -183,6 +211,10 @@ class Panel:
                 test=action == "test",
                 reason=reason,
             )
+        elif action == "confirm_all":
+            self.lib.decide(
+                owner, form["id"], "confirm", form["reason"], auto_library=int(form["library_id"])
+            )
         else:
             self.lib.decide(owner, form["id"], action, form.get("reason", ""))
 
@@ -215,6 +247,7 @@ class Panel:
             cookie = request.cookies.get(self.cookie)
             session = self.sessions.get(cookie)
         error = None
+        search = {}
         if request.method == "POST":
             try:
                 if not session and (
@@ -276,17 +309,21 @@ class Panel:
                             result,
                             headers={"Cache-Control": "no-store"},
                         )
-                    if form["action"] in (
+                    if form["action"] == "search":
+                        search = result
+                    elif form["action"] in (
                         "account",
                         "device",
                         "toggle_device",
                         "rule",
                         "toggle_rule",
+                        "confirm_all",
                     ):
                         redirect.headers["location"] = "/control?kindle=1#kindle"
                     else:
                         redirect.headers["location"] = "/control#jobs"
-                    return redirect
+                    if not search:
+                        return redirect
             except (CWAError, ProviderError, Problem) as exc:
                 error = exc.code
             except KeyError, ValueError, TypeError, AttributeError, sqlite3.IntegrityError:
@@ -308,6 +345,7 @@ class Panel:
         return HTMLResponse(
             self.template.render(
                 **ctx,
+                **search,
                 error=error,
                 key=uid(),
                 integrated=integrated,
@@ -434,6 +472,7 @@ def create_app():
             os.getenv("SHELFMARK_API_KEY"),
             limit,
             metadata_provider=os.getenv("METADATA_PROVIDER"),
+            public_catalogs=tuple(filter(None, os.getenv("PUBLIC_CATALOGS", "").split(","))),
             scope=str(u.cwa_id),
         )
         for u in users

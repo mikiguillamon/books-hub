@@ -12,7 +12,7 @@ nav{margin:1rem 0 1.8rem;gap:1.3rem}a{color:#17665b;text-underline-offset:.32rem
 section{padding:1.5rem;background:white;border:1px solid #dfe4dd;border-radius:12px;margin:1rem 0}
 label{display:grid;gap:.3rem;font-size:.88rem}form{align-items:flex-end;margin:.6rem 0}
 input,select,button{padding:.68rem .85rem;font:inherit;max-width:100%;border-radius:6px;border:1px solid #aebeb6;background:white;color:inherit}
-input,select{width:100%;min-width:0}label{max-width:100%}button{background:#145e52;color:white;cursor:pointer;border-color:transparent}
+input,select{width:100%;min-width:0}input[type=checkbox]{width:1.15rem;height:1.15rem}.option{display:flex;align-items:center}label{max-width:100%}button{background:#145e52;color:white;cursor:pointer;border-color:transparent}
 button:hover{background:#0b453b}button.quiet{color:#174739;background:#e8f1eb}button.danger{background:#923826}
 .row{border-top:1px solid #e4e6df;padding:.85rem 0;overflow-wrap:anywhere}aside{background:#f8e9c9;padding:1rem;border-radius:6px;margin:.7rem 0}
 strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{width:100%}summary{cursor:pointer;margin:1rem 0}
@@ -29,7 +29,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 @media(max-width:600px){main{margin:1rem auto}section{padding:1rem}#upload button{width:100%}#upload input[type=file]{padding:.6rem}}
 </style>
 <main>
-{% macro hidden(action,id='') %}<input type="hidden" name="action" value="{{action}}"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{id}}"><input type="hidden" name="key" value="{{key}}">{% endmacro %}
+{% macro hidden(action,id='',token=key) %}<input type="hidden" name="action" value="{{action}}"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{id}}"><input type="hidden" name="key" value="{{token}}">{% endmacro %}
 {% macro button(action,id,label,cls='quiet') %}<form method="post">{{hidden(action,id)}}<button class="{{cls}}">{{label}}</button></form>{% endmacro %}
 {% set targets = libraries|selectattr('can_upload')|list %}
 {% macro libselect() %}{% if targets|length == 1 %}<input type="hidden" name="library_id" value="{{targets[0].id}}">{% else %}<label>Biblioteca<select name="library_id" required>{% for l in targets %}<option value="{{l.id}}">{{l.name}} · {{'privada' if l.is_private else 'compartida'}}</option>{% endfor %}</select></label>{% endif %}{% endmacro %}
@@ -41,7 +41,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% else %}
 <header><div><small>BIBLIOTECA PERSONAL / {{name}}</small><h1>Añadir libros y Kindle</h1></div>
 {% if integrated %}<a href="/">Volver a la biblioteca</a>{% else %}{{button('logout','','Cerrar sesión')}}{% endif %}</header>
-<nav><a href="#import">Añadir libros</a><a href="#jobs">Actividad</a><a href="#kindle">Kindle y envíos</a></nav>
+<nav><a href="#import">Añadir libros</a><a href="#search">Buscar libros</a><a href="#jobs">Actividad</a><a href="#kindle">Kindle y envíos</a></nav>
 <section id="import"><h2>De tu dispositivo a la biblioteca</h2>
 {% if offline %}<aside>No se pudo abrir la biblioteca. Vuelve a intentarlo en unos minutos.</aside>
 {% elif not (targets or ticket) %}<aside>Tu cuenta no tiene permiso para añadir libros a esta biblioteca.</aside>
@@ -62,7 +62,26 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if integrated %}<a href="/">Volver a la biblioteca</a>{% endif %}
 <details><summary>¿Tu EPUB aparece como ZIP?</summary><p>Apple Books puede guardar un libro como carpeta con nombre .epub. Selecciona el archivo EPUB original o una copia empaquetada como EPUB. Cambiar la extensión de un ZIP no basta.</p></details>
 {% endif %}
-{% for provider,ok in providers.items() %}<small>{{provider}} · {{'disponible' if ok else 'sin conexión'}} </small>{% endfor %}</section>
+</section>
+<section id="search"><h2>Buscar libros</h2>
+<form method="post" action="/control#search">{{hidden('search')}}
+<label style="flex:1 1 270px">Título, autor o ISBN<input type="search" name="query" required maxlength="160" value="{{query|default('')}}" placeholder="¿Qué quieres leer?"></label>
+{% if providers %}<button name="source" value="catalog">Buscar</button>{% endif %}
+<button name="source" value="links" class="{{'quiet' if providers}}">Abrir en la web</button></form>
+{% if providers %}<small>Tu búsqueda se consulta en {% for provider in providers %}{{{'openlibrary':'Open Library','gutenberg':'Project Gutenberg','shelfmark':'Shelfmark','folder':'Carpeta autorizada'}[provider]}}{{' y ' if not loop.last}}{% endfor %}.</small>{% endif %}
+{% if links %}
+<p>Elige dónde buscar «{{query}}». Solo se enviará tu consulta al sitio que abras.</p>
+{% for label,url in links %}<div class="row"><a href="{{url}}" target="_blank" rel="noopener noreferrer nofollow">{{label}} ↗</a><small>{{'Fichas, ediciones y disponibilidad' if loop.first else 'Libros digitales y descargas en EPUB'}}</small></div>{% endfor %}
+<p>Si tienes permiso para usar el archivo, descárgalo en EPUB y <a href="#import">añádelo a la biblioteca</a>.</p>
+{% elif results %}
+{% if results.unavailable %}<aside>No se ha podido consultar alguna fuente. Puedes volver a intentarlo más tarde.</aside>{% endif %}
+{% for item in results['items'] %}<div class="row"><div><strong>{{item.title}}</strong><br><small>{{item.author}}{% if item.action!='visit' %} · {{item.format|upper if item.format else 'Ficha de Shelfmark'}} {{item.language or ''}}{% endif %}</small></div>
+{% if item.action=='visit' %}<a href="{{item.url}}" target="_blank" rel="noopener noreferrer nofollow">{{'Ver descargas en Project Gutenberg' if item.result_id.startswith('gutenberg:') else 'Ver ficha en Open Library'}} ↗</a>
+{% elif targets %}<form method="post" action="/control">{{hidden('choose_book','',key~'-'~loop.index)}}{{libselect()}}<input type="hidden" name="result_id" value="{{item.result_id}}"><button>{{'Solicitar para revisión' if item.action=='request' else 'Añadir a mi biblioteca'}}</button></form>{% endif %}</div>
+{% else %}<p>No se encontraron coincidencias en las fuentes disponibles.</p>{% endfor %}
+{% if 'gutenberg' in providers %}<p>Si la obra permite la descarga, guarda el EPUB y <a href="#import">añádelo a tu biblioteca</a>.</p>{% endif %}
+{% if results.next_cursor is not none %}<form method="post" action="/control#search">{{hidden('search')}}<input type="hidden" name="query" value="{{query}}"><input type="hidden" name="source" value="catalog"><input type="hidden" name="cursor" value="{{results.next_cursor}}"><button class="quiet">Más resultados</button></form>{% endif %}
+{% elif not providers %}<small>Puedes consultar Open Library y Project Gutenberg. Elige el sitio antes de compartir tu búsqueda.</small>{% endif %}</section>
 <details id="kindle" {{'open' if show_kindle}}><summary>Kindle y envíos · {{'Configurar' if delivery else 'Envío desactivado'}}</summary>
 {% if not delivery %}<aside>Puedes registrar tu Kindle. El envío por correo está desactivado.</aside>{% endif %}
 <section id="devices"><h2>Cuentas y Kindle</h2>
@@ -77,13 +96,13 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 <form method="post">{{hidden(action)}}{{destinations(action!='test')}}{% if action!='test' %}<label>ID del libro en CWA<input type="number" min="1" name="book_id" required></label>{% endif %}
 {% if action=='resend' %}<label>Motivo del reenvío<input name="reason" minlength="4" required></label>{% endif %}<button>{{label}}</button></form>
 {% endfor %}{% endif %}</section>
-<section id="rules"><h2>Reglas de envío</h2><p>Solo para tus nuevas importaciones a EPUB. Por cada cuenta gana la prioridad más baja. Las reglas nuevas empiezan desactivadas.</p>
-{% for r in rules %}<div class="row"><div><strong>{{r.label}} · Biblioteca {{r.library}}</strong><br><small>{{r.language or 'Todos los idiomas'}} · {{r.source or 'Cualquier origen'}} · Estante {{r.shelf or 'cualquiera'}} · Prioridad {{r.priority}}</small></div>{{button('toggle_rule',r.id,'Pausar' if r.active else 'Activar envío automático')}}</div>{% endfor %}
+<section id="rules"><h2>Reglas de envío</h2><p>Se aplican a los libros que añadas a partir de ahora. Solo se envía una copia por cuenta. Las reglas manuales se guardan en pausa.</p>
+{% for r in rules %}<div class="row"><div><strong>{{'Activo' if r.active else 'En pausa'}} · {{r.label}} · {{'EPUB y PDF' if r.include_pdf else 'EPUB'}}</strong><br><small>Biblioteca {{r.library}} · {{r.language or 'Todos los idiomas'}} · {{r.source or 'Cualquier origen'}} · Estante {{r.shelf or 'cualquiera'}} · Prioridad {{r.priority}}</small></div>{{button('toggle_rule',r.id,'Pausar' if r.active else 'Activar envío automático')}}</div>{% endfor %}
 {% if devices|selectattr('verified')|list %}<form method="post">{{hidden('rule')}}{{libselect()}}{{destinations(true)}}
 <label>Idioma ISO 639-3<input name="language" maxlength="3" placeholder="spa"></label>
 <label>Origen<select name="source"><option value="">Todos</option><option value="upload">Subida</option><option value="folder">Carpeta autorizada</option></select></label>
 <label>Estante<select name="shelf"><option value="">Todos</option>{% for s in shelves %}<option value="{{s.id}}">{{s.name}}</option>{% endfor %}</select></label>
-<label>Prioridad<input name="priority" type="number" min="0" max="999" value="100"></label><button>Guardar regla</button></form>
+<label>Prioridad<input name="priority" type="number" min="0" max="999" value="100"></label><label class="option"><input type="checkbox" name="include_pdf" value="1">Incluir PDF sin convertir</label><button>Guardar regla</button></form>
 {% else %}<small>Primero confirma la recepción en un dispositivo.</small>{% endif %}</section>
 </details>
 {% set states = dict(queued='En cola', processing='Procesando', submitting='Importando', receiving='Recibiendo', ready='Completado', failed='No se ha completado', review='Requiere revisión', uncertain='Resultado sin confirmar', cancelled='Cancelado', quarantined='En cuarentena', approval='Pendiente de aprobación', awaiting_upload='Esperando archivo', sending='Enviando', smtp_accepted='Aceptado por el servidor de correo', mutating='Aplicando cambios') %}
@@ -94,7 +113,15 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if j.data.receipt %} · Recepción confirmada{% endif %}<details><summary>Detalles</summary><small>{{j.id}} {{j.error or ''}}</small></details></div>
 {% if j.state=='approval' %}<pre>{{j.data|tojson(indent=2)}}</pre>{{button('approve',j.id,'Aprobar cambio','danger')}}{% endif %}
 {% if j.state in ['failed','approval','queued','review','awaiting_upload'] %}{{button('cancel',j.id,'Cancelar')}}{% endif %}
-{% if j.state=='smtp_accepted' and not j.data.receipt %}{% if j.data.test %}<form method="post">{{hidden('confirm',j.id)}}<label>Código del documento de prueba<input name="reason" required maxlength="12" autocomplete="one-time-code"></label><button>Verificar Kindle</button></form>{% else %}{{button('confirm',j.id,'He recibido el libro','')}}{% endif %}{% endif %}
+{% if j.state=='smtp_accepted' and not j.data.receipt %}{% if j.data.test %}{% for d in devices if d.id==j.data.device_id and d.enabled %}
+<form method="post" action="/control#jobs"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{j.id}}">
+<label>Código de prueba · {{d.account_label}} / {{d.label}}<input name="reason" required minlength="12" maxlength="12" autocomplete="one-time-code"></label>
+{% if delivery and targets|length == 1 and targets[0].kind=='own' and targets[0].is_private and not rules %}
+<input type="hidden" name="library_id" value="{{targets[0].id}}">
+<button name="action" value="confirm" class="quiet">Solo verificar</button>
+<button name="action" value="confirm_all">Verificar y enviar los nuevos EPUB y PDF a este Kindle</button>
+{% else %}<button name="action" value="confirm">Verificar Kindle</button>{% endif %}</form>
+{% endfor %}{% else %}{{button('confirm',j.id,'He recibido el libro','')}}{% endif %}{% endif %}
 {% if j.state=='uncertain' %}<form method="post">{{hidden('reconcile',j.id)}}<label>Resultado de la comprobación<input name="reason" required minlength="4" maxlength="200"></label><button class="quiet">Cerrar sin repetir</button></form>{% endif %}
 {% if j.kind=='send' and j.state in ['failed','uncertain'] %}<form method="post">{{hidden('retry',j.id)}}<label>Comprueba primero si llegó. Indica el motivo para repetir<input name="reason" required minlength="4"></label><button class="danger">Reintentar</button></form>{% endif %}
 </div>{% else %}<p>No hay operaciones en esta página.</p>{% endfor %}

@@ -2,6 +2,22 @@
 
 En producción las fuentes empiezan desactivadas. Antes de habilitar una, el administrador debe confirmar que puede consultar el catálogo y distribuir los archivos a todos los lectores a quienes vaya a dar acceso. Una licencia para consultar metadatos puede excluir la redistribución de una obra. Anota en el inventario privado la fuente, fecha, referencia de los derechos, destinatarios admitidos y caducidad.
 
+## Buscar desde la biblioteca
+
+En **Añadir libros y Kindle → Buscar libros**, escribe un título, autor o ISBN. **Buscar** consulta los catálogos configurados. **Abrir en la web** genera enlaces de búsqueda para consultar un único sitio en otra pestaña. La consulta en esta segunda modalidad se comparte solo al abrir el enlace. Si ya tienes un archivo autorizado, usa **Añadir a mi biblioteca**.
+
+### Catálogos públicos de consulta
+
+En Coolify activa `providers` únicamente en la identidad del lector autorizado y define la variable de ejecución `PUBLIC_CATALOGS=openlibrary,gutenberg` en la aplicación. Admite cualquiera de los dos nombres por separado. El valor vacío mantiene ambos adaptadores apagados. No requiere abrir la red de Shelfmark, entregar claves a terceros ni configurar descargas. Tras desplegar, prueba una consulta de ejemplo en el panel o en `library_find_external`. Para desactivarlos vacía la variable y vuelve a desplegar.
+
+- La [API de Open Library](https://openlibrary.org/dev/docs/api/search) devuelve fichas y ediciones. El enlace se construye a partir del identificador de obra.
+- [Project Gutenberg](https://www.gutenberg.org/ebooks/offline_catalogs.html) se consulta mediante el catálogo OPDS. Desde la ficha del libro se puede elegir una descarga disponible. El lector comprueba los derechos aplicables e importa el archivo por el flujo habitual.
+- La búsqueda directa envía el texto al catálogo indicado desde el servicio de integración. Solo se aceptan conexiones HTTPS a los dos destinos fijos. Se valida y fija la dirección pública resuelta y se conserva la identidad TLS. No se siguen redirecciones ni se envían cookies de sesión. Cada proveedor admite una consulta por segundo y una respuesta de hasta 1 MB. El estado se basa en la última consulta satisfactoria de los últimos 15 minutos. Si falla un proveedor se conservan los resultados del otro.
+
+### Solicitudes y archivos aprobados
+
+El operador puede conectar también Shelfmark o una carpeta de archivos. El panel usa los mismos adaptadores que el MCP. Selecciona **Solicitar para revisión** en una ficha de Shelfmark o **Añadir a mi biblioteca** para un archivo aprobado. Consulta el trabajo en **Actividad**. Se exige sesión, origen válido y token CSRF. Si revocas un proveedor, los resultados antiguos dejan de ser válidos.
+
 ## Qué llega a la biblioteca
 
 | Origen | Qué puede hacer el lector | Qué requiere el administrador |

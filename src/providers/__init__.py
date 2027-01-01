@@ -7,6 +7,7 @@ import httpx
 
 from .base import FORMATS, Item, Provider, ProviderError
 from .folder import Folder
+from .public import PublicCatalog
 from .shelfmark import Shelfmark
 
 __all__ = ["Catalog", "ProviderError"]
@@ -20,6 +21,7 @@ class Catalog:
         max_bytes: int,
         *,
         metadata_provider: str | None = None,
+        public_catalogs: tuple[str, ...] = (),
         scope: str = "shared",
         timeout: float = 10.0,
         transport: httpx.BaseTransport | None = None,
@@ -27,6 +29,8 @@ class Catalog:
         if not scope or not 0 < timeout <= 60 or max_bytes <= 0:
             raise ProviderError("invalid_provider_config")
         self._sources: dict[str, Provider] = {}
+        for name in public_catalogs:
+            self._sources[name] = PublicCatalog(name, timeout, transport)
         if folder:
             self._sources["folder"] = Folder(folder, scope, max_bytes, timeout)
         if metadata_provider and shelfmark_key:

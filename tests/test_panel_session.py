@@ -179,3 +179,92 @@ def test_progress_is_private_and_bounded(integrated, library):
         rejected = progress(ids)
         assert rejected.status_code == 400
         assert set(rejected.json()) == {"error"}
+
+
+def test_web_catalogs_require_a_click_and_encode_queries(integrated):
+    client, upstream = integrated
+    token = csrf(client.get("/control", headers=COOKIE))
+    query = "Sofía & <script>1</script>"
+    data = {"action": "search", "source": "links", "query": query, "csrf": token}
+    response = client.post("/control", headers=COOKIE, data=data)
+    assert response.status_code == 200 and upstream.call_count == 2
+    assert "https://openlibrary.org/search?q=Sof%C3%ADa+%26+%3Cscript" in response.text
+    assert "https://www.gutenberg.org/ebooks/search/?query=Sof%C3%ADa+" in response.text
+    assert "noreferrer" in response.text and query not in response.text
+    for extra in (
+        {"source": "https://example.net"},
+        {"query": " "},
+        {"query": "a" * 161},
+        {"source": "catalog"},
+    ):
+        assert client.post("/control", headers=COOKIE, data=data | extra).status_code == 400
+
+
+def test_panel_provider_authorization_and_import(integrated, library, tmp_path):
+    from pathlib import Path
+
+    from src.providers import Catalog
+
+    lib, _ = library
+    client, upstream = integrated
+    directory = tmp_path / "approved"
+    directory.mkdir()
+    (directory / "Ejemplo.epub").write_bytes(
+        (Path(__file__).parent / "fixtures" / "valid.epub").read_bytes()
+    )
+    lib.catalogs[3] = Catalog(directory, None, 1000000, scope="3")
+    data = {
+        "action": "search",
+        "source": "catalog",
+        "query": "Ejemplo",
+        "csrf": csrf(client.get("/control", headers=COOKIE)),
+    }
+    response = client.post("/control", headers=COOKIE, data=data)
+    assert response.status_code == 200
+    ident = re.search(r'name="result_id" value="([^"]+)"', response.text)[1]
+    form = dict(action="choose_book", csrf=csrf(response), key=uid(), library_id=3, result_id=ident)
+    assert client.post("/control", headers=COOKIE, data=form | {"library_id": 4}).status_code == 400
+    assert client.post("/control", headers=COOKIE, data=form).status_code == 303
+    assert client.post("/control", headers=COOKIE, data=form).status_code == 303
+    with lib.ledger.tx() as db:
+        assert (
+            db.execute("SELECT COUNT(*) FROM jobs WHERE owner=3 AND state='queued'").fetchone()[0]
+            == 1
+        )
+    upstream.return_value = httpx.Response(200, json=READER | {"id": 4, "name": "reader4"})
+    form.update(csrf=csrf(client.get("/control", headers=COOKIE)), library_id=4)
+    assert client.post("/control", headers=COOKIE, data=form).status_code == 400
+
+
+def test_one_step_private_delivery_from_panel(integrated, library):
+    import io
+    import zipfile
+
+    from src.library.worker import Worker
+
+    lib, _ = library
+    client, _ = integrated
+    lib.mailer.enabled = True
+    lib.mailer.sender = "library@example.invalid"
+    lib.mailer.send.return_value = "smtp_accepted"
+    account = lib.configure(3, "account", {"label": "personal"})
+    device = lib.configure(
+        3, "device", {"account": account, "address": "test@kindle.com", "label": "Tablet"}
+    )
+    proof = lib.send(3, uid(), None, device, test=True)["job_id"]
+    assert Worker(lib).tick()
+    with zipfile.ZipFile(io.BytesIO(lib.mailer.send.call_args.args[3])) as z:
+        code = re.search(rb"<strong>([A-F0-9]+)</strong>", z.read("code.xhtml"))[1].decode()
+    page = client.get("/control", headers=COOKIE)
+    assert 'value="confirm_all"' in page.text and "personal / Tablet" in page.text
+    data = {
+        "action": "confirm_all",
+        "id": proof,
+        "reason": code,
+        "library_id": 3,
+        "csrf": csrf(page),
+    }
+    assert client.post("/control", headers=COOKIE, data=data).status_code == 303
+    page = client.get("/control?kindle=1", headers=COOKIE)
+    assert "Activo · Tablet · EPUB y PDF" in page.text and 'value="confirm_all"' not in page.text
+    assert lib.mailer.send.call_count == 1

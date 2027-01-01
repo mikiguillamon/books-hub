@@ -1,6 +1,6 @@
 """Private provider contract. No caller-supplied paths, hosts or plugin code."""
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 PAGE_SIZE = 10
 FORMATS = frozenset({"epub", "pdf", "docx", "mobi", "fb2", "cbz"})
@@ -21,6 +21,7 @@ class Item(TypedDict):
     language: str | None
     format: str | None
     action: str
+    url: NotRequired[str]
 
 
 class Provider:
