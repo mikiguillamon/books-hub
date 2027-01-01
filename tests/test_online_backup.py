@@ -121,3 +121,51 @@ def test_online_encrypted_recovery(data, tmp_path, monkeypatch):
     with pytest.raises(online.subprocess.CalledProcessError):
         online.backup(data, vault)
     assert json.loads((vault / ".backup-ok").read_text()) == before
+
+
+@pytest.mark.parametrize(
+    "folder,during",
+    [("cwa-config", False), ("cwa-config", True), ("state", False), ("library", False)],
+)
+def test_configuration_snapshot_boundary(data, monkeypatch, folder, during):
+    path = data / folder / "probe.db"
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE sample(id INTEGER)")
+        writer.commit()
+        snapshot = online.snapshot
+        files = online.files
+
+        def change():
+            writer.execute("INSERT INTO sample VALUES(42)")
+            writer.commit()
+
+        def copy(source, target):
+            snapshot(source, target)
+            if during and source == path:
+                change()
+
+        calls = 0
+
+        def inspect(root):
+            nonlocal calls
+            calls += 1
+            if calls == 2 and not during:
+                change()
+            return files(root)
+
+        monkeypatch.setattr(online, "snapshot", copy)
+        monkeypatch.setattr(online, "files", inspect)
+        if folder == "cwa-config" and not during:
+            stream = capture(data)
+            online.verify(stream)
+            stream.seek(0)
+            with (
+                tarfile.open(fileobj=stream) as tar,
+                closing(sqlite3.connect(":memory:")) as restored,
+            ):
+                restored.deserialize(tar.extractfile("cwa-config/probe.db").read())
+                assert restored.execute("SELECT COUNT(*) FROM sample").fetchone() == (0,)
+        else:
+            with pytest.raises(online.BackupError, match="changed during"):
+                capture(data)

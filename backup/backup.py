@@ -107,6 +107,7 @@ def prefix_digest(src, size):
 def archive(root, output):
     before = files(root)
     logs = {}
+    captured_wals = set()
     with tempfile.TemporaryDirectory() as work, tarfile.open(fileobj=output, mode="w|") as tar:
         manifest = hashlib.sha256()
         for path in sorted(before):
@@ -121,7 +122,28 @@ def archive(root, output):
             is_db = is_sqlite(path)
             if is_db:
                 target = Path(work) / "snapshot.db"
+                wal = Path(str(path) + "-wal")
+                config_wal = name.startswith("cwa-config/") and wal in before
+                if config_wal:
+                    prior = wal.lstat()
+                    require(
+                        stat.S_ISREG(prior.st_mode) and prior.st_ino == before[wal][0],
+                        "configuration WAL replaced",
+                    )
                 snapshot(path, target)
+                if config_wal:
+                    current = wal.lstat()
+                    require(
+                        (prior.st_ino, prior.st_size, prior.st_mtime_ns, prior.st_ctime_ns)
+                        == (
+                            current.st_ino,
+                            current.st_size,
+                            current.st_mtime_ns,
+                            current.st_ctime_ns,
+                        ),
+                        "configuration changed during snapshot",
+                    )
+                    captured_wals.add(wal)
             else:
                 target = path
             with target.open("rb") as src:
@@ -141,6 +163,12 @@ def archive(root, output):
         # Health probes may append log records. Only a strictly appended suffix is
         # tolerated. Rewrites, truncations and rotations invalidate the capture.
         after = files(root)
+        # A configuration DB is captured as a standalone SQLite snapshot. Later
+        # transactions in its existing WAL are outside that point in time.
+        # Keep checking replacement, removal, checkpoints and all catalog/ledger files.
+        for wal in captured_wals:
+            if wal in after and before[wal][0] == after[wal][0]:
+                after[wal] = before[wal]
         for path, checksum in logs.items():
             inode, size, *_ = before[path]
             if path in after and after[path][0] == inode and after[path][1] > size:

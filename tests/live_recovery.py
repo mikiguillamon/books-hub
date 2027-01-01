@@ -16,6 +16,8 @@ import zipfile
 from pathlib import Path
 
 CHAPTERS = 160
+# Keep the converter observable beyond the CPU threshold on faster ARM hosts.
+PARAGRAPHS = 200
 API = "http://127.0.0.1:8083/api/v1"
 
 
@@ -28,7 +30,8 @@ def book(fixture):
     # Unique markers from every chapter prevent a partial EPUB from passing.
     body = "".join(
         f"<section><title><p>Capítulo {i}</p></title><p>CHAPTER{i:04d}END</p>"
-        + "<p>Desde el faro, la brújula marcaba el norte. ¿Cuándo volverían las aves?</p>" * 80
+        + "<p>Desde el faro, la brújula marcaba el norte. ¿Cuándo volverían las aves?</p>"
+        * PARAGRAPHS
         + "</section>"
         for i in range(CHAPTERS)
     )
