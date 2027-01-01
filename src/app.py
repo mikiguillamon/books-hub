@@ -10,7 +10,7 @@ import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 from jinja2 import Environment, FileSystemLoader
@@ -27,6 +27,7 @@ from starlette.responses import (
 )
 from starlette.routing import Route
 
+from .library.browser_upload import UPLOAD, UPLOADS, BrowserUpload
 from .library.catalog_session import CatalogSession
 from .library.cwa import CWA, CWAError
 from .library.ledger import Ledger, Problem, job, now, require, uid
@@ -96,15 +97,20 @@ class Guard:
             ):
                 return await deny(403)
             scope["library_identity"] = identity
-        elif path not in ("/health", "/metrics", "/control"):
+        elif path not in ("/health", "/metrics", "/control", UPLOAD, UPLOADS):
             return await deny(404)
-        if path == "/control" and scope["method"] == "POST":
+        if path in ("/control", UPLOAD) and scope["method"] == "POST":
             length = headers.get("content-length", "")
+            ceiling = (
+                min(64 * 1024**2, 2 * self.limit + 256 * 1024)
+                if path == UPLOAD
+                else self.limit + 16384
+            )
             if (
                 not length.isascii()
                 or not length.isdigit()
                 or len(length) > 10
-                or int(length) > self.limit + 16384
+                or int(length) > ceiling
             ):
                 return await deny(413)
         return await self.app(scope, receive, send)
@@ -173,7 +179,7 @@ class Panel:
             **(
                 discovery.context(self.lib, owner, admin)
                 if owner in self.lib.catalogs
-                else dict(providers={})
+                else dict(provider_labels={})
             ),
         )
 
@@ -185,23 +191,8 @@ class Panel:
         if action in discovery.READER:
             return discovery.reader_action(self.lib, owner, form)
         if action == "search":
-            query = form["query"].strip()
-            require(0 < len(query) <= 160 and query.isprintable(), "invalid_query")
-            if form["source"] == "catalog":
-                return discovery.reader_action(self.lib, owner, form)
-            # The reader chooses a site before leaving Books. No server-side fetch,
-            # external cookies, API keys, or automatic forwarding to either site.
-            require(form["source"] == "links", "invalid_input")
-            return dict(
-                query=query,
-                links=[
-                    ("Open Library", "https://openlibrary.org/search?" + urlencode({"q": query})),
-                    (
-                        "Project Gutenberg",
-                        "https://www.gutenberg.org/ebooks/search/?" + urlencode({"query": query}),
-                    ),
-                ],
-            )
+            require(form.get("source", "catalog") == "catalog", "invalid_input")
+            return discovery.reader_action(self.lib, owner, form)
         if action == "choose_book":
             result_id = form["result_id"]
             require(isinstance(result_id, str) and 1 <= len(result_id) <= 180, "invalid_input")
@@ -370,7 +361,7 @@ class Panel:
                         if form["action"] == "poll" and not result.get("cancelled"):
                             fragment = self.template.environment.get_template("results.html")
                             info = await run_in_threadpool(
-                                discovery.context, self.lib, session[0], False
+                                discovery.search_context, self.lib, session[0]
                             )
                             result = {
                                 "done": result["done"],
@@ -436,6 +427,7 @@ class Panel:
                 error=error,
                 key=uid(),
                 integrated=integrated,
+                batch_upload=request.query_params.get("batch") == "1",
                 show_kindle=request.query_params.get("kindle") == "1" or bool(error),
                 script_nonce=script_nonce,
                 file_limit=self.lib.limit,
@@ -500,7 +492,8 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
             )
     catalog = CatalogSession(books_origin, cwa_cookie, names) if books_origin else None
     panel = Panel(lib, keys, names, catalog)
-    panel.admins = {u.cwa_id for u in users if u.provider_admin and u.providers}
+    browser_upload = BrowserUpload(lib, catalog, panel.forms)
+    panel.admins = {u.cwa_id for u in users if u.provider_admin and u.cwa_id in lib.catalogs}
     lib.provider_admins = panel.admins
     if catalog:
         require(catalog.host != panel.origin.netloc, "duplicate_panel_host")
@@ -629,6 +622,8 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
 
     routes = [
         Route("/control", panel.handle, methods=["GET", "POST"]),
+        Route(UPLOAD, browser_upload.handle, methods=["POST"]),
+        Route(UPLOADS, browser_upload.handle, methods=["GET"]),
         Route("/health", health),
         Route("/metrics", metrics),
         Route("/transfers/{id}", transfer, methods=["GET", "PATCH"]),
@@ -671,17 +666,26 @@ def create_app():
         u.cwa_id: CWA("http://cwa:8083", u.name, u.password, expected_user_id=u.cwa_id)
         for u in users
     }
+    selected_source = os.getenv("DISCOVERY_PROVIDER", "").strip()
     catalogs = {
         u.cwa_id: Catalog(
-            Path("/approved") if os.getenv("APPROVED_FOLDER") == "true" else None,
+            Path("/approved")
+            if selected_source == "folder" and os.getenv("APPROVED_FOLDER") == "true"
+            else None,
             os.getenv("SHELFMARK_API_KEY"),
             limit,
-            metadata_provider=os.getenv("METADATA_PROVIDER"),
-            public_catalogs=tuple(filter(None, os.getenv("PUBLIC_CATALOGS", "").split(","))),
+            metadata_provider=os.getenv("METADATA_PROVIDER")
+            if selected_source == "shelfmark"
+            else None,
+            public_catalogs=tuple(
+                name
+                for name in os.getenv("PUBLIC_CATALOGS", "").split(",")
+                if name == selected_source
+            ),
             scope=str(u.cwa_id),
         )
         for u in users
-        if u.providers
+        if selected_source and u.providers
     }
     attachment_hosts = os.getenv("MCP_ATTACHMENT_HOSTS", "__unset__")
     lib = Library(
@@ -700,6 +704,7 @@ def create_app():
         ),
         attachment_policy=os.getenv("MCP_ATTACHMENT_POLICY") or None,
     )
+    lib.manager.registry.only = selected_source or None
     lib.manager.registry.gutenberg_epub = os.getenv("GUTENBERG_EPUB") == "true"
     return build(
         lib,

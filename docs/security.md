@@ -29,6 +29,8 @@ El panel comprueba Host, Origin y token CSRF. En el catálogo, `edge` reemplaza 
 
 En la entrada privada las cookies son HttpOnly y SameSite Strict, con Secure excepto en loopback de desarrollo. Las sesiones duran una hora y se pierden al reiniciar. Cada clave es independiente. Una URL de subida solo identifica el trabajo y exige al propietario iniciar sesión. El servidor rechaza orígenes web en MCP, parámetros no declarados, claves cruzadas y cuerpos excesivos. El límite local de 120 solicitudes por minuto se aplica por IP de conexión. Tras un proxy se puede compartir entre lectores. Configurar límites por identidad en el gateway y por cliente en Cloudflare. No desactivar la protección de origen.
 
+El formulario nativo de CWA envía al bridge la subida y consulta allí sus trabajos. El bridge valida la sesión de lector, el origen, el token CSRF en CWA y el destino explícito antes de reservar trabajos. La comprobación de CSRF usa una petición vacía a CWA. El bridge conserva los bytes y los admite por el flujo habitual antes de que su trabajador los entregue a CWA. El historial de la pantalla solo devuelve trabajos de la sesión y bibliotecas disponibles para ese lector.
+
 Para retirar acceso, deshabilitar la cuenta del catálogo, el destino y las rutas del gateway, retirar las credenciales del servicio y reiniciarlo. Revisar trabajos en curso antes de cambiar reglas. El código de prueba se envía en un EPUB sintético. Se conserva su hash, sin publicar la dirección por MCP. La verificación acredita acceso al documento de prueba, sin garantizar entregas futuras ni la identidad legal del titular.
 
 ### Archivos y persistencia

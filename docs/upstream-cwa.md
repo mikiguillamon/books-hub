@@ -26,6 +26,14 @@ La [imagen de ejecución](../images/cwa/Dockerfile) conserva el código de CWA y
 
 **Dos contratos diferentes.** La API de catálogo en `/api/v1` usa la sesión de CWA. La [Library API v1 para proveedores](https://github.com/crocodilestick/Calibre-Web-Automated/blob/v5.0.0/cps/services/download_sources/library_api.py) la implementa una aplicación externa a la que CWA llama con `X-API-Key`. A la URL base configurada se añaden `GET /info`, `POST /search`, `POST /requests` y `GET /requests/{client_ref}`. El protocolo v1 no define cancelación general. La clave de Shelfmark tampoco autentica usuarios en la API de catálogo.
 
+## Búsqueda nativa de fuentes
+
+En CWA 5.0, **Fuentes de descarga** en la barra de búsqueda abre `/search/sources` dentro del catálogo. La aplicación puede mostrar una única fuente registrada por Library API v1. Un ensayo en una instancia desechable y sin red externa comprobó la ruta, la búsqueda de un EPUB sintético, la solicitud con una cuenta lectora y el rechazo con otra cuenta sin permiso de subida. [Guía de integraciones](https://calibre-web-automated.org/docs/settings/integrations/) · [Informe de aceptación](acceptance.md#búsqueda-nativa-en-cwa).
+
+La llamada nativa de búsqueda usa la credencial de la aplicación. La solicitud comunica el nombre del lector y un identificador de petición, pero omite el destino de biblioteca y la intención de envío elegidos en la interfaz. CWA espera que la aplicación deposite un archivo y vincula la importación por nombre de archivo o metadatos. Antes de activar la ruta, la integración debe conservar el vínculo con el lector, la edición, la biblioteca autorizada y el identificador de CWA que confirme la importación. El envío debe salir del trabajador de la biblioteca y registrar una sola entrega. [Adaptador de la versión etiquetada](https://github.com/crocodilestick/Calibre-Web-Automated/blob/v5.0.0/cps/services/download_sources/library_api.py) · [Gestión de solicitudes en CWA 5.0.0](https://github.com/crocodilestick/Calibre-Web-Automated/blob/v5.0.0/cps/api/download_sources.py).
+
+La prueba del cambio de fuente debe verificar con dos lectores que la búsqueda nativa y MCP consultan la misma instancia autorizada, que la ficha abre en la biblioteca correcta y que solo se genera el envío previsto. La retirada de las fuentes anteriores se puede efectuar pausando sus instancias y retirando el enlace lateral de búsqueda anterior tras la prueba. [Estado de Z-Library](provider-inventory.md#z-library).
+
 ## Preparación desde la interfaz
 
 1. Abrir la instancia con acceso restringido. Cambiar la contraseña inicial del administrador antes de publicar. Mantener desactivados registro abierto, navegación anónima e identidad por cabecera. Reservar la cuenta administrativa para mantenimiento.

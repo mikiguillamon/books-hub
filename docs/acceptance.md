@@ -1,5 +1,31 @@
 # Informe de aceptación · 1 de enero de 2027
 
+## Subida desde Calibre-Web Automated
+
+| Control | Evidencia y alcance |
+| --- | --- |
+| Formulario y permisos | En Docker sobre Lima, la API del formulario nativo aceptó un FB2 sintético, lo pasó al mismo trabajador y mostró el estado de importación mediante el ledger. CWA convirtió el libro a EPUB y lo sirvió al lector autorizado. Las pruebas rechazaron CSRF inválido, sesiones ajenas y bibliotecas ajenas. |
+| Recuperación y envío | La prueba del ledger conservó la subida al reabrirlo y detectó una repetición. El flujo existente conservó admisión, custodia, comprobación de duplicados, reglas y envío al buzón simulado. La recepción física requiere una prueba con el Kindle. |
+| Fuentes externas | `DISCOVERY_PROVIDER` vacío deshabilita la búsqueda externa y las adquisiciones nuevas tanto en el panel como en MCP. La configuración de desarrollo conserva la carpeta sintética para comprobar el contrato. Z-Library sigue pendiente de acceso automatizado autorizado. [Inventario](provider-inventory.md#z-library). |
+| Controles | Pasaron 395 pruebas de Python, ocho de Node, Ruff, las variantes de Compose, `make dev live` con origen reservado, la prueba de restic y los umbrales de siete SBOM. La copia cifrada se ensayó con restic real y Docker simulado. [Resumen del análisis](scan-summary.json). |
+
+## Búsqueda nativa en CWA
+
+La imagen de CWA 5.0.0 de desarrollo se probó en un contenedor desechable aislado, con una única fuente Library API v1 simulada en loopback. La ruta `/search/sources` respondió con la aplicación de CWA. La API nativa mostró una sola fuente, devolvió un resultado EPUB y aceptó la solicitud con CSRF de un lector autorizado. La fuente recibió el nombre del lector y el identificador de la petición. Una cuenta sin permiso de subida no pudo buscar en la fuente.
+
+El ensayo termina en la solicitud. Quedan pendientes el conector de Z-Library, la admisión de un EPUB por la ruta nativa, el aislamiento de la importación y el envío real. La sincronización con el dispositivo se verificará por separado. [Contrato y límites de la búsqueda nativa](upstream-cwa.md#búsqueda-nativa-de-fuentes) · [Sincronización de lectura](kindle-onboarding.md#sincronización-de-lectura-y-colecciones).
+
+## Búsqueda directa e importación con destino Kindle
+
+| Control | Evidencia y alcance |
+| --- | --- |
+| Panel de lector | La búsqueda conserva la sesión del catálogo y muestra los resultados en el mismo panel. Si la única fuente activa admite descargas, ofrece EPUB importables por defecto. Las pruebas cubren ausencia de fuentes, arranque de búsqueda, resultados escapados, cancelación, paginación, acceso entre lectores y selección sin ISBN. |
+| Contrato MCP | Las pruebas con catálogos sintéticos comprueban que una consulta acotada contacta solo con la fuente solicitada. La selección de un EPUB se prueba con importación sola o con destino verificado, credencial de lectura, permisos insuficientes, biblioteca y dispositivo fuera de alcance, revocación y reutilización de la clave tras una solicitud repetida. El reinicio con un trabajo en descarga conserva una sola importación y una sola entrega. |
+| Controles locales | Pasaron `make lint test` con 394 pruebas de Python, ocho pruebas de Node y la restauración de `make backup-check` con restic real y Docker simulado. Las pruebas de Compose incluyeron las variantes con túnel. |
+| Docker en Lima | `make dev live` pasó con `BOOKS_ORIGIN=https://books.example.invalid`. Se verificaron CWA, la sesión del catálogo, el proxy MCP de lectura, el contrato HTTP, los libros sintéticos, la recuperación y el correo en memoria. El análisis ARM64 produjo siete SBOM y respetó los umbrales de bloqueo. [Resumen del análisis](scan-summary.json). |
+
+Quedan pendientes la validación del contrato y de la cobertura real de Z-Library, la conexión con esa fuente, el despliegue y la recepción física. [Inventario de fuentes](provider-inventory.md#z-library) · [Contrato MCP](mcp.md#buscar-e-importar-desde-una-fuente).
+
 ## Descarga de archivos MCP por HTTPS público
 
 El fallo anterior `attachment_source_denied` se reproduce con un EPUB sintético enviado por la herramienta nativa de Intelligence Layer a la revisión `1113304`. Se produce al validar el origen y la forma de la URL antes de reservar un trabajo. Los registros de esa revisión no conservan la condición concreta ni el nombre de la referencia. La consulta del catálogo y los trabajos visibles se hace por la credencial de la conexión.

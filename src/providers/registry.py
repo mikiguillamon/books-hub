@@ -159,6 +159,7 @@ class Registry:
             else ""
         )
         self.gutenberg_epub = False
+        self.only = None
 
     def settings(self, static):
         configs = {
@@ -188,9 +189,14 @@ class Registry:
                 config = Config.model_validate_json(r["config"])
                 if config.kind not in ("folder", "shelfmark") or config.name in static:
                     configs[config.name] = (config, r["revision"], bool(r["auth"]))
-        return configs
+        return (
+            configs
+            if self.only is None
+            else {n: row for n, row in configs.items() if n == self.only}
+        )
 
     def save(self, owner, cfg, static, credential="", previous=""):
+        require(self.only is None or cfg.name == self.only, "provider_disabled")
         cfg.check(static)
         require(cfg.kind != "gutenberg" or not cfg.enabled or self.contact, "contact_required")
         revision = uid()

@@ -35,6 +35,13 @@ def allowed(lib, grant, name):
         return False
     if name == "library_request_book" and "providers:read" not in grant.permissions:
         return False
+    if grant.owner not in lib.catalogs and name in {
+        "library_find_external",
+        "library_request_book",
+        "library_get_external_result",
+        "library_set_provider_enabled",
+    }:
+        return False
     if name == "library_set_provider_enabled" and (
         grant.owner not in lib.provider_admins
         or "admin:manage" not in grant.permissions
@@ -303,11 +310,14 @@ def dispatch(lib, grant, name, p, trace=None):
         case "library_manage_delivery_rules":
             return manage_rule(lib, grant, key, p)
         case "library_find_external":
-            return lib.catalog(owner).search(**p)
+            provider = p.pop("provider", None)
+            return lib.manager.start(
+                lib.catalog(owner), names=[provider] if provider else (), **p
+            ).result(block=True)
         case "library_get_external_result":
             return lib.catalog(owner).resolve(**p)
         case "library_list_providers":
-            return {"providers": lib.catalog(owner).capabilities()}
+            return {"providers": lib.catalog(owner).capabilities() if owner in lib.catalogs else {}}
         case "library_set_provider_enabled":
             return lib.set_provider_enabled(owner, key, p["provider"], p["enabled"])
         case "library_job_status":
@@ -356,10 +366,20 @@ def dispatch(lib, grant, name, p, trace=None):
                     )
                     transition(db, action, "ready")
             return action["data"]["job_result"]
-        case "library_request_book" | "library_import":
-            if name == "library_request_book" and not grant.legacy:
+        case "library_request_book":
+            delivery = p.pop("delivery")
+            device_id = p.pop("device_id", None)
+            require((delivery == "device") == bool(device_id), "device_required")
+            if device_id:
+                require("kindle:send" in grant.permissions)
+            if p["result_id"].startswith("shelfmark:"):
+                require(delivery == "rules", "provider_acquisition_denied")
+            if not grant.legacy:
                 result = lib.catalog(owner).resolve(p["result_id"])
                 require(result["action"] in {"acquire", "request"}, "provider_acquisition_denied")
+            destinations = [device_id] if device_id else [] if delivery == "none" else None
+            return lib.start_import(owner, key, destinations=destinations, **p)
+        case "library_import":
             return lib.start_import(owner, key, **p)
         case "library_import_file":
             return import_ref(lib, grant, key, trace, **p)

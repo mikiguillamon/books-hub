@@ -8,9 +8,9 @@ Catálogo privado en Calibre-Web Automated, solicitudes en Shelfmark y un servic
 
 Con un cliente habilitado para la [API MCP privada](docs/mcp.md#adjuntos-de-chatgpt), puedes importar un archivo por referencia autorizada o por transferencia binaria. El trabajo indica cuándo aparece el libro en la biblioteca, si requiere revisión y qué entregas han quedado en cola.
 
-Con el [acceso integrado](docs/infra.md#una-sola-sesión-de-lector), inicia sesión en la biblioteca, entra en **Añadir libros y Kindle**, elige los archivos y pulsa **Añadir a mi biblioteca**. Cuando aparezca **En biblioteca** puedes abrir el libro directamente. El envío automático requiere una regla activa y un dispositivo verificado.
+Entra en **Subir libros** desde Calibre-Web Automated. El formulario del catálogo entrega los archivos a la cola validada de la biblioteca y consulta el progreso en la misma pantalla. Cuando se complete la importación puedes abrir el libro. El envío automático requiere una regla activa y un dispositivo verificado. [Acceso integrado](docs/infra.md#una-sola-sesión-de-lector).
 
-Puedes [buscar ediciones y traducciones](docs/federation.md), guardar deseos e importar EPUB autorizados sin salir de tu cuenta de lector. La administración de fuentes se mantiene en el panel privado. Consulta el [inventario de catálogos](docs/provider-inventory.md) para saber cuáles ofrecen solo metadatos. Para las próximas importaciones, [activa el envío automático a tu Kindle](docs/kindle-onboarding.md#activar-todos-los-envíos-a-un-kindle) con el código del documento de prueba.
+La instalación arranca con la búsqueda externa desactivada. `DISCOVERY_PROVIDER` selecciona como máximo una instancia autorizada para el panel y MCP. [Configuración de fuentes](docs/federation.md) · [Estado de Z-Library](docs/provider-inventory.md#z-library).
 
 ## Arranque local
 

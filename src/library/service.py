@@ -268,7 +268,16 @@ class Library:
         )
 
     def start_import(
-        self, owner, key, library_id, result_id=None, *, destinations=None, wish=None, notice=None
+        self,
+        owner,
+        key,
+        library_id,
+        result_id=None,
+        *,
+        destinations=None,
+        wish=None,
+        notice=None,
+        browser_name=None,
     ):
         self.require_upload(owner, library_id)
         params = {"library_id": library_id}
@@ -296,7 +305,8 @@ class Library:
             for ident in params.get("destinations", []):
                 require(self.mailer.enabled, "delivery_disabled")
                 device(db, owner, ident)
-            j, fresh = reserve(db, owner, kind, key, params, state)
+            data = params | {"browser_name": browser_name} if browser_name else None
+            j, fresh = reserve(db, owner, kind, key, params, state, data)
             if fresh and notice:
                 require(result_id and kind == "import")
                 require(

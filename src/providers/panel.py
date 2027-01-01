@@ -13,20 +13,32 @@ def selections(form, name):
     return [v for v in form.getlist(name) if v]
 
 
-def context(lib, owner, admin):
-    manager = lib.manager
-    cat = lib.catalog(owner)
-    wishes = Wishlist(lib)
-    settings = manager.registry.settings(cat._sources)
-    ctx = dict(
-        providers=cat.capabilities(),
-        kindle_ready=lib.mailer.enabled
-        and any(d["enabled"] and d["verified"] for d in lib.devices(owner)),
+def search_context(lib, owner, settings=None):
+    if settings is None:
+        settings = lib.manager.registry.settings(lib.catalog(owner)._sources)
+    verified_accounts = (
+        {d["account_label"] for d in lib.devices(owner) if d["enabled"] and d["verified"]}
+        if lib.mailer.enabled
+        else set()
+    )
+    return dict(
         provider_labels={
             n: REGISTRY[cfg.kind].label if n == cfg.kind else n
             for n, (cfg, *_) in settings.items()
             if cfg.enabled
         },
+        has_acquisition=any(cfg.enabled and cfg.acquire for cfg, *_ in settings.values()),
+        can_wish=True,
+        kindle_ready=len(verified_accounts) == 1,
+    )
+
+
+def context(lib, owner, admin):
+    manager = lib.manager
+    settings = manager.registry.settings(lib.catalog(owner)._sources)
+    wishes = Wishlist(lib)
+    ctx = dict(
+        **search_context(lib, owner, settings),
         scheduled=[n for n, (cfg, *_) in settings.items() if cfg.enabled and cfg.scheduled],
         wishes=wishes.entries(owner),
         languages=",".join(wishes.preferences(owner)),

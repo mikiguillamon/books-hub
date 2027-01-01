@@ -24,13 +24,19 @@
     // Autoescaped server template. Only the authenticated panel supplies markup.
     const fragment = document.createElement("template");
     fragment.innerHTML = html;
+    const libraryChoice = byId("library-choice");
     for (const selection of fragment.content.querySelectorAll(".selection")) {
+      if (!libraryChoice) {
+        selection.remove();
+        continue;
+      }
       const button = selection.querySelector("button");
-      button.before(byId("library-choice").content.cloneNode(true));
+      button.before(libraryChoice.content.cloneNode(true));
       if (button.dataset.op === "acquire") {
-        button.before(byId(button.dataset.source === "folder" ? "folder-choice" : "dispatch-choice").content.cloneNode(true));
+        button.before(byId("dispatch-choice").content.cloneNode(true));
       }
     }
+    if (!libraryChoice) fragment.content.querySelectorAll(".save-wish").forEach(button => button.remove());
     matches.replaceChildren(fragment.content);
   }
   async function search(data, cursor = 0) {
@@ -41,7 +47,7 @@
     next.disabled = true;
     next.hidden = true;
     stop.hidden = false;
-    status.textContent = "Buscando ediciones…";
+    status.textContent = "Buscando libros…";
     data.set("action","discover");
     data.set("cursor",cursor);
     try {
@@ -101,6 +107,7 @@
     const found = boxes.some(box => box.value === source);
     if (found) for (const box of boxes) box.checked = box.value === source;
     wish.elements.external_id.value = found ? external : "";
+    byId("wishes").open = true;
     byId("wish-editor").open = true;
     wish.elements.query.focus();
   });

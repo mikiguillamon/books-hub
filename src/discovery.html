@@ -1,38 +1,38 @@
-{% set kindle_ready = delivery and devices|selectattr('verified')|list %}
+{% set verified_devices = devices|selectattr('enabled')|selectattr('verified')|list %}
 {% macro choose_devices() %}
-{% for d in devices if delivery and d.enabled and d.verified %}<label class="option"><input type="checkbox" name="destinations" value="{{d.id}}">{{d.account_label}} · {{d.label}}</label>{% endfor %}
+{% for d in verified_devices %}<label class="option"><input type="checkbox" name="destinations" value="{{d.id}}">{{d.account_label}} · {{d.label}}</label>{% endfor %}
 {% endmacro %}
-{% macro dispatch(source) %}
-{% if delivery and devices|selectattr('verified')|list %}<details><summary>Destino Kindle</summary>
+{% macro dispatch() %}
+{% if delivery and verified_devices %}<details><summary>Opciones de Kindle</summary>
 <small>Se aplican tus reglas o tu única cuenta verificada. Si hay varias cuentas sin reglas, elige el destino.</small>{{choose_devices()}}
 <label class="option"><input type="checkbox" name="library_only" value="1">Solo guardar en biblioteca</label></details>{% endif %}
 {% endmacro %}
+{% if provider_labels %}
+{% set epub_only = provider_labels|length == 1 and has_acquisition %}
 <section id="search"><h2>Buscar libros</h2>
 <form id="discovery" method="post" action="/control#search">{{hidden('search')}}
 <label class="wide">Título, autor, ISBN o palabras clave<input type="search" name="query" required maxlength="160" value="{{query|default('')}}" placeholder="¿Qué quieres leer?"></label>
-{% if providers %}<button name="source" value="catalog">Buscar</button>{% endif %}
-<button name="source" value="links" class="{{'quiet' if providers}}">Abrir en la web</button>
-{% if providers %}
-<details class="filters"><summary>Filtrar por idioma, formato, edición o fuente</summary><div class="fields">
+<button name="source" value="catalog">Buscar</button>
+{% if provider_labels|length == 1 %}<small class="search-source">Buscas en {{provider_labels.values()|first}}</small>{% endif %}
+<details class="filters"><summary>Filtros</summary><div class="fields">
 <label>Idioma<input name="language" list="language-codes" maxlength="3" placeholder="Todos"></label>
 <datalist id="language-codes"><option value="es">Castellano</option><option value="ca">Catalán</option><option value="en">Inglés</option></datalist>
-<label>Formato<select name="formats"><option value="">Todos</option>{% for fmt in ['epub','pdf','mobi','fb2','docx','cbz'] %}<option value="{{fmt}}">{{fmt|upper}}</option>{% endfor %}</select></label>
+<label>Formato<select name="formats"><option value="">Todos</option>{% for fmt in ['epub','pdf','mobi','fb2','docx','cbz'] %}<option value="{{fmt}}" {{'selected' if epub_only and fmt=='epub'}}>{{fmt|upper}}</option>{% endfor %}</select></label>
 <label>Edición o traducción<input name="edition" maxlength="160" placeholder="Año, editorial, traductor…"></label>
-<label>Disponibilidad<select name="availability"><option value="">Todas</option><option value="acquire">Se puede importar</option><option value="metadata">Solo ficha</option><option value="request">Bajo revisión</option></select></label>
+<label>Disponibilidad<select name="availability"><option value="">Todas</option><option value="acquire" {{'selected' if epub_only}}>Se puede importar</option><option value="metadata">Solo ficha</option><option value="request">Bajo revisión</option></select></label>
+{% if provider_labels|length > 1 %}
 <label>Fuente<select name="providers"><option value="">Todas las fuentes</option>{% for n,label in provider_labels.items() %}<option value="{{n}}">{{label}}</option>{% endfor %}</select></label>
-</div></details>{% endif %}</form>
-{% if providers %}<small>Las fuentes seleccionadas recibirán tu búsqueda. Disponibles · {{provider_labels.values()|join(' · ')}}</small>
-<template id="library-choice">{{libselect()}}</template><template id="dispatch-choice">{{dispatch('web')}}</template><template id="folder-choice">{{dispatch('folder')}}</template>
-<div class="search-state"><span role="status" id="search-status"></span> <button type="button" class="quiet" id="stop-search" hidden>Cancelar búsqueda</button></div>
+<small>Las fuentes seleccionadas recibirán tu búsqueda.</small>
 {% endif %}
-{% if links %}<p>Elige dónde buscar «{{query}}». Solo se enviará tu consulta al sitio que abras.</p>
-{% for label,url in links %}<div class="row"><a href="{{url}}" target="_blank" rel="noopener noreferrer nofollow">{{label}} ↗</a></div>{% endfor %}
-{% elif not providers %}<small>Puedes consultar Open Library y Project Gutenberg. Elige el sitio antes de compartir tu búsqueda.</small>{% endif %}
+</div></details></form>
+{% if targets %}<template id="library-choice">{{libselect()}}</template><template id="dispatch-choice">{{dispatch()}}</template>{% endif %}
+<div class="search-state"><span role="status" id="search-status"></span> <button type="button" class="quiet" id="stop-search" hidden>Cancelar búsqueda</button></div>
 <div id="matches">{% if results %}{% include 'results.html' %}{% endif %}</div>
 <button id="next-page" class="quiet" hidden>Más resultados</button>
 </section>
+{% endif %}
 {% if languages is defined %}
-<section id="wishes"><h2>Lista de deseos</h2>
+<details id="wishes" {{'open' if wishes}}><summary>Lista de deseos</summary><section>
 <details><summary>Idiomas preferidos · {{languages}}</summary><form method="post">{{hidden('preferences')}}<label>En orden de preferencia<input required name="languages" value="{{languages}}" maxlength="60"></label><button>Guardar idiomas</button></form>
 <small>Usa códigos separados por comas. Por ejemplo, es,ca,en para castellano, catalán e inglés.</small></details>
 {% if targets %}
@@ -44,7 +44,7 @@
 <label>Formatos<input name="formats" required value="epub" maxlength="40"></label>
 <label>Identificador opcional de la edición<input name="external_id" maxlength="256"></label>
 <fieldset><legend>Consultar cada 12 horas</legend><small>Sin fuente se guarda el deseo en pausa.</small>{% for n in scheduled %}<label class="option"><input type="checkbox" name="providers" value="{{n}}" {{'checked' if scheduled|length==1}}>{{provider_labels[n]}}</label>{% endfor %}</fieldset>
-{{dispatch('wish')}}
+{{dispatch()}}
 {% if scheduled %}<button name="auto" value="on">Añadir cuando esté disponible</button>{% endif %}
 <button class="quiet">{{'Solo avisarme' if scheduled else 'Guardar deseo'}}</button></form></details>
 {% else %}<p>Para añadir deseos necesitas una biblioteca con permiso de subida.</p>{% endif %}
@@ -55,7 +55,7 @@
 {% for d in w.criteria.destinations %}<input type="hidden" name="destinations" value="{{d}}">{% endfor %}
 <button>Importar {{w.notice.title}} · {{w.notice.language}}{% if w.criteria.destinations or w.criteria.use_rules %} y enviar a Kindle{% endif %}</button></form>{% endif %}</div>
 {{button('wish_remove',w.id,'Quitar')}}</div>{% else %}<p>Todavía no has guardado ningún libro.</p>{% endfor %}
-</section>
+</section></details>
 {% endif %}
 {% if settings is defined %}{% include 'provider_admin.html' %}{% endif %}
-{% if providers %}<script nonce="{{script_nonce}}">{% include 'discovery.js' %}</script>{% endif %}
+{% if provider_labels %}<script nonce="{{script_nonce}}">{% include 'discovery.js' %}</script>{% endif %}

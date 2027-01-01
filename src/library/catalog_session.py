@@ -24,7 +24,7 @@ class CatalogSession:
         self.names = names
         self.csrf_key = secrets.token_bytes(32)
 
-    async def resolve(self, request):
+    async def resolve(self, request, *, upload=False):
         # Forward exactly one session cookie. In particular, never exchange a
         # remember-me token for a new session or pass any proxy login header.
         values = []
@@ -50,9 +50,25 @@ class CatalogSession:
             }
             async with httpx.AsyncClient(timeout=5, trust_env=False, follow_redirects=False) as c:
                 response = await c.get("http://cwa:8083/api/v1/auth/me", headers=headers)
-            if response.status_code != 200:
-                return None
-            me = response.json()
+                if response.status_code != 200:
+                    return None
+                me = response.json()
+                if upload:
+                    tokens = request.headers.getlist("x-csrftoken")
+                    if len(tokens) != 1 or not re.fullmatch(r"[A-Za-z0-9._-]{1,512}", tokens[0]):
+                        return None
+                    # The pinned CWA contract rejects an empty upload after checking
+                    # its own CSRF token and upload permissions. No file is forwarded.
+                    probe = await c.post(
+                        "http://cwa:8083/api/v1/upload",
+                        headers=headers | {"X-CSRFToken": tokens[0]},
+                    )
+                    if probe.status_code != 400:
+                        return None
+                    body = probe.json()
+                    problem = body.get("error") if isinstance(body, dict) else None
+                    if not isinstance(problem, dict) or problem.get("code") != "invalid_request":
+                        return None
         except httpx.HTTPError, ValueError:
             return None
         if not isinstance(me, dict):
