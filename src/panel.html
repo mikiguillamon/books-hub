@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="es">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mi biblioteca · Envíos</title>
+<title>Añadir libros y Kindle · Mi biblioteca</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f7f6f1;color:#1b332f;font:16px/1.5 system-ui,sans-serif}
 main{width:min(1060px,94%);margin:3rem auto}header,form,.row,nav{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
@@ -17,27 +17,54 @@ button:hover{background:#0b453b}button.quiet{color:#174739;background:#e8f1eb}bu
 .row{border-top:1px solid #e4e6df;padding:.85rem 0;overflow-wrap:anywhere}aside{background:#f8e9c9;padding:1rem;border-radius:6px;margin:.7rem 0}
 strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{width:100%}summary{cursor:pointer;margin:1rem 0}
 :focus-visible{outline:3px solid #ca8421;outline-offset:3px}pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#upload{display:grid;gap:1rem;margin:1.2rem 0}#upload label{font-size:1rem;min-width:0}
+#upload input[type=file]{padding:1.1rem;background:#f5f8f6;border:1px dashed #829c92}
+::file-selector-button{font:inherit;margin-right:.8rem;color:#154f45;background:white;border:1px solid #aac3b9;border-radius:6px;padding:.6rem;cursor:pointer}
+#upload button{justify-self:start;font-weight:600}button:disabled{opacity:.6;cursor:progress}
+#upload-results{list-style:none;padding:0;overflow-wrap:anywhere}#upload-results li{padding:.6rem 0;border-top:1px solid #dfe4dd}
+#upload-results li[data-state="ready"]{color:#106455}#upload-results li[data-state="warning"]{color:#923826}
+#kindle>summary{font-size:1.15rem;font-weight:600;padding:1rem;background:#e8f1eb;border-radius:8px}
+#jobs>.row:first-child{border:0;padding:0}.row details summary{margin:.3rem 0;font-size:.85rem;color:#54655e}
+#upload-status{font-weight:600}#upload-status:empty,#upload-results:empty{display:none}
+@media(max-width:600px){main{margin:1rem auto}section{padding:1rem}#upload button{width:100%}#upload input[type=file]{padding:.6rem}}
 </style>
 <main>
 {% macro hidden(action,id='') %}<input type="hidden" name="action" value="{{action}}"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{id}}"><input type="hidden" name="key" value="{{key}}">{% endmacro %}
 {% macro button(action,id,label,cls='quiet') %}<form method="post">{{hidden(action,id)}}<button class="{{cls}}">{{label}}</button></form>{% endmacro %}
-{% macro libselect() %}<label>Biblioteca<select name="library_id" required>{% for l in libraries if l.can_upload %}<option value="{{l.id}}">{{l.name}} · {{'privada' if l.is_private else 'compartida'}}</option>{% endfor %}</select></label>{% endmacro %}
+{% set targets = libraries|selectattr('can_upload')|list %}
+{% macro libselect() %}{% if targets|length == 1 %}<input type="hidden" name="library_id" value="{{targets[0].id}}">{% else %}<label>Biblioteca<select name="library_id" required>{% for l in targets %}<option value="{{l.id}}">{{l.name}} · {{'privada' if l.is_private else 'compartida'}}</option>{% endfor %}</select></label>{% endif %}{% endmacro %}
 {% macro destinations(verified) %}<label>Destino<select name="device_id" required>{% for d in devices if d.enabled and ((verified and d.verified) or (not verified and not d.verified)) %}<option value="{{d.id}}">{{d.account_label}} · {{d.label}}</option>{% endfor %}</select></label>{% endmacro %}
 {% if error %}<aside role="alert">No se pudo completar la operación ({{error}}).</aside>{% endif %}
 {% if not name %}
 <section class="login"><small>BIBLIOTECA PERSONAL</small><h1>Mis envíos</h1><p>Accede con la clave privada de tu panel.</p>
 <form method="post"><input type="hidden" name="action" value="login"><label>Clave de acceso<input name="key" type="password" required autocomplete="current-password"></label><button>Entrar</button></form></section>
 {% else %}
-<header><div><small>BIBLIOTECA PERSONAL / {{name}}</small><h1>Mis envíos</h1></div>{{button('logout','','Cerrar sesión')}}</header>
-<nav><a href="#import">Importar</a><a href="#devices">Cuentas y Kindle</a><a href="#rules">Reglas</a><a href="#jobs">Actividad</a></nav>
-{% if not delivery %}<aside>Los envíos de correo están desactivados en este entorno.</aside>{% endif %}
-{% if offline %}<aside>No se ha podido abrir el catálogo de CWA. Revisa la conexión y las credenciales.</aside>{% endif %}
-<section id="import"><h2>Importar un libro</h2>
-<p>Usa archivos propios o con permiso de distribución. Se conserva el original.</p>
-<form method="post" enctype="multipart/form-data">{{hidden('upload')}}
+<header><div><small>BIBLIOTECA PERSONAL / {{name}}</small><h1>Añadir libros y Kindle</h1></div>
+{% if integrated %}<a href="/">Volver a la biblioteca</a>{% else %}{{button('logout','','Cerrar sesión')}}{% endif %}</header>
+<nav><a href="#import">Añadir libros</a><a href="#jobs">Actividad</a><a href="#kindle">Kindle y envíos</a></nav>
+<section id="import"><h2>De tu dispositivo a la biblioteca</h2>
+{% if offline %}<aside>No se pudo abrir la biblioteca. Vuelve a intentarlo en unos minutos.</aside>
+{% elif not (targets or ticket) %}<aside>Tu cuenta no tiene permiso para añadir libros a esta biblioteca.</aside>
+{% else %}
+<form id="upload" method="post" enctype="multipart/form-data" data-limit="{{file_limit}}" data-catalog="{{'yes' if integrated else 'no'}}">{{hidden('upload')}}
 {% if ticket %}<input type="hidden" name="ticket" value="{{ticket}}"><strong>Subida de un solo uso</strong>{% else %}{{libselect()}}{% endif %}
-<label>Archivo<input type="file" name="file" accept=".epub,.mobi,.docx,.fb2,.pdf,.cbz" required></label><button>Importar</button></form>
+<label><strong>1. Selecciona tus libros</strong>
+<small>EPUB, PDF, MOBI, DOCX, FB2 o CBZ · Hasta {{file_limit // 1000000}} MB por archivo.</small>
+<input type="file" name="file" accept=".epub,.mobi,.docx,.fb2,.pdf,.cbz" required>
+<small id="batch-hint" hidden>Puedes elegir hasta 50 archivos a la vez. Mantén esta página abierta durante la subida.</small></label>
+<button>2. Añadir a mi biblioteca</button></form>
+<strong>3. Comprueba el resultado</strong>
+<p>Cuando veas «En biblioteca», podrás abrir el libro. También puedes consultar la <a href="/control#jobs">actividad reciente</a>.</p>
+{% if not ticket %}
+<p id="upload-status" role="status"></p><ul id="upload-results"></ul>
+<script nonce="{{script_nonce}}">{% include 'upload.js' %}</script>
+{% endif %}
+{% if integrated %}<a href="/">Volver a la biblioteca</a>{% endif %}
+<details><summary>¿Tu EPUB aparece como ZIP?</summary><p>Apple Books puede guardar un libro como carpeta con nombre .epub. Selecciona el archivo EPUB original o una copia empaquetada como EPUB. Cambiar la extensión de un ZIP no basta.</p></details>
+{% endif %}
 {% for provider,ok in providers.items() %}<small>{{provider}} · {{'disponible' if ok else 'sin conexión'}} </small>{% endfor %}</section>
+<details id="kindle" {{'open' if show_kindle}}><summary>Kindle y envíos · {{'Configurar' if delivery else 'Envío desactivado'}}</summary>
+{% if not delivery %}<aside>Puedes registrar tu Kindle. El envío por correo está desactivado.</aside>{% endif %}
 <section id="devices"><h2>Cuentas y Kindle</h2>
 {% for d in devices %}<div class="row"><div><strong>{{d.account_label}} / {{d.label}}</strong><br><small>{{'Desactivado' if not d.enabled else ('Recepción verificada' if d.verified else 'Falta confirmar la prueba')}}</small></div>{{button('toggle_device',d.id,'Desactivar' if d.enabled else 'Activar')}}</div>{% endfor %}
 <details {{'open' if not devices}}><summary>Añadir cuenta o dispositivo</summary>
@@ -58,9 +85,13 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 <label>Estante<select name="shelf"><option value="">Todos</option>{% for s in shelves %}<option value="{{s.id}}">{{s.name}}</option>{% endfor %}</select></label>
 <label>Prioridad<input name="priority" type="number" min="0" max="999" value="100"></label><button>Guardar regla</button></form>
 {% else %}<small>Primero confirma la recepción en un dispositivo.</small>{% endif %}</section>
+</details>
+{% set states = dict(queued='En cola', processing='Procesando', submitting='Importando', receiving='Recibiendo', ready='Completado', failed='No se ha completado', review='Requiere revisión', uncertain='Resultado sin confirmar', cancelled='Cancelado', quarantined='En cuarentena', approval='Pendiente de aprobación', awaiting_upload='Esperando archivo', sending='Enviando', smtp_accepted='Aceptado por el servidor de correo', mutating='Aplicando cambios') %}
 <section id="jobs"><div class="row"><h2>Actividad</h2><a href="/control#jobs">Actualizar</a></div>
-{% for j in jobs %}<div class="row"><div><strong>{{j.kind}} · {{j.state}}</strong> {{j.error or ''}} {% if j.data.book_id %} · Libro {{j.data.book_id}}{% endif %}
-{% if j.data.receipt %} · Recepción confirmada{% endif %}<br><small>{{j.id}}</small></div>
+{% for j in jobs %}<div class="row"><div><strong>{{{'import':'Importación','send':'Envío','request':'Solicitud'}.get(j.kind,'Cambio')}} · {{'En biblioteca' if j.kind == 'import' and j.state == 'ready' else states.get(j.state,j.state)}}</strong>
+{% if j.error in ('duplicate','cwa_duplicate') %} · Posible duplicado{% endif %}
+{% if j.data.book_id %} · {% if integrated %}<a href="/book/{{j.data.book_id}}">Abrir libro {{j.data.book_id}}</a>{% else %}Libro {{j.data.book_id}}{% endif %}{% endif %}
+{% if j.data.receipt %} · Recepción confirmada{% endif %}<details><summary>Detalles</summary><small>{{j.id}} {{j.error or ''}}</small></details></div>
 {% if j.state=='approval' %}<pre>{{j.data|tojson(indent=2)}}</pre>{{button('approve',j.id,'Aprobar cambio','danger')}}{% endif %}
 {% if j.state in ['failed','approval','queued','review','awaiting_upload'] %}{{button('cancel',j.id,'Cancelar')}}{% endif %}
 {% if j.state=='smtp_accepted' and not j.data.receipt %}{% if j.data.test %}<form method="post">{{hidden('confirm',j.id)}}<label>Código del documento de prueba<input name="reason" required maxlength="12" autocomplete="one-time-code"></label><button>Verificar Kindle</button></form>{% else %}{{button('confirm',j.id,'He recibido el libro','')}}{% endif %}{% endif %}

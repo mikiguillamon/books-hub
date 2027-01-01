@@ -3,8 +3,9 @@
 ```mermaid
 flowchart LR
   CF[Cloudflare] -. HTTPS .-> T[Coolify / Traefik]
-  T -. Solo catálogo .-> N[edge :8080]
+  T -. Catálogo HTTPS .-> N[edge :8080]
   N --> C[CWA :8083]
+  N -. /control con sesión CWA .-> B
   C --> D[(Catálogo, config, ingest y originales CWA)]
   P[Panel privado /control] --> B[bridge :8000]
   G[Grupo personal Intelligence Layer] -. Bearer privado .-> M[/mcp/]
@@ -19,7 +20,7 @@ flowchart LR
   K -. Cuenta Amazon .-> E[Kindle y apps]
 ```
 
-Las líneas discontinuas describen conexiones pendientes o acciones humanas. Las redes `catalog` y `sources` son internas por defecto. Solo `edge` y `bridge` tienen redes adicionales de ingreso y salida, respectivamente. El override de desarrollo permite alcanzar los servicios con puertos locales. En desarrollo Docker solo enlaza a loopback. El panel exige una sesión propia y es accesible en una red privada. En producción, el único destino previsto del proxy público es `edge`. La configuración de red de Coolify y del gateway se valida tras el alta. Ningún contenedor administra Docker.
+Las líneas discontinuas describen conexiones pendientes o acciones humanas. Las redes `catalog` y `sources` son internas por defecto. Solo `edge` y `bridge` tienen redes adicionales de ingreso y salida, respectivamente. El override de desarrollo permite alcanzar los servicios con puertos locales. En desarrollo Docker solo enlaza a loopback. El panel admite la [sesión del lector](infra.md#una-sola-sesión-de-lector) en la ruta exacta del catálogo y conserva una entrada independiente en el origen privado. En producción, el único destino previsto del proxy público es `edge`. La configuración de red de Coolify y del gateway se valida tras el alta. Ningún contenedor administra Docker.
 
 ## Matriz de capacidades
 

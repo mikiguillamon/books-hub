@@ -13,6 +13,7 @@ services:
       DELIVERY_ENABLED: "false"
       MCP_HOSTS: "bridge:8000,127.0.0.1:18080"
       PANEL_URL: http://127.0.0.1:18080
+      CWA_SESSION_COOKIE: personal_library_dev_session
 # The Docker engine must route published loopback ports for the local tests.
 networks:
   catalog:

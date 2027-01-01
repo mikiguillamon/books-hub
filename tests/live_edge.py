@@ -5,10 +5,56 @@ import sys
 from pathlib import Path
 
 
+def check_reader(client):
+    """Reuse the browser cookie through the proxy, inside the Docker network."""
+    import json
+    import os
+    import re
+
+    origin = os.environ.get("BOOKS_ORIGIN")
+    if not origin:
+        return
+    assert origin == "https://books.example.invalid"
+    user = json.loads(os.environ["LIBRARY_USERS"])[0]
+    name = os.environ["CWA_SESSION_COOKIE"]
+
+    def post(path, **payload):
+        csrf = client.get("/api/v1/auth/csrf").json()["csrf_token"]
+        # The test hop is plain HTTP on Docker; a browser uses these Secure
+        # cookies over the TLS endpoint only.
+        client.headers["Cookie"] = name + "=" + client.cookies[name]
+        response = client.post(path, json=payload, headers={"X-CSRFToken": csrf, "Origin": origin})
+        return response
+
+    login = post("/api/v1/auth/login", username=user["name"], password=user["password"])
+    assert login.status_code == 200 and login.json()["id"] == user["cwa_id"]
+    client.headers["Cookie"] = name + "=" + client.cookies[name]
+    panel = client.get(
+        "/control", headers={"X-Books-Catalog": "0", "X-Forwarded-For": "203.0.113.1"}
+    )
+    assert panel.status_code == 200 and "Volver a la biblioteca" in panel.text
+    assert "Clave de acceso" not in panel.text and user["name"] in panel.text
+    assert "no-store" in panel.headers["cache-control"]
+    assert client.get("/control?page=1").status_code == 200
+    assert client.get("/control/").status_code == 403
+    csrf = re.search(r'name="csrf" value="([a-f0-9]+)"', panel.text)[1]
+    # Exercise Origin and CSRF without creating persistent devices or jobs.
+    form = {"action": "account", "label": "", "csrf": csrf}
+    assert client.post("/control", data=form).status_code == 403
+    denied = client.post("/control", data={**form, "csrf": "wrong"}, headers={"Origin": origin})
+    assert denied.status_code == 403
+    accepted = client.post("/control", data=form, headers={"Origin": origin})
+    assert accepted.status_code == 400  # empty label is rejected by the business layer
+    assert post("/api/v1/auth/logout").status_code == 204
+    client.headers.pop("Cookie")
+    assert client.get("/control").status_code == 403
+    print("OK CWA reader session, proxy identity, CSRF, origin and logout")
+
+
 def check():
     import httpx
 
-    # Verify only anonymous responses on the isolated Compose network.
+    # Never leave the isolated Compose network.
     with httpx.Client(
         base_url="http://edge:8080",
         headers={"Host": "books.example.invalid"},
@@ -39,6 +85,7 @@ def check():
             attrs = {part.strip().lower() for part in line.split(";")[1:]}
             if not {"httponly", "samesite=lax", "secure"} <= attrs:
                 raise SystemExit("Unsafe cookie flags")
+        check_reader(client)
     print("OK edge, anonymous access, blocked routes, cache and cookie flags")
 
 

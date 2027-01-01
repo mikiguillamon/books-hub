@@ -78,6 +78,7 @@ services:
       DATA_ROOT: ${DATA_ROOT:?set a dedicated storage directory}
       LIBRARY_USERS: ${LIBRARY_USERS:?configure private credentials}
       PANEL_URL: ${PANEL_URL:?set private panel URL}
+      BOOKS_ORIGIN: ${BOOKS_ORIGIN:-}
       SHELFMARK_API_KEY: ${SHELFMARK_API_KEY:?set Shelfmark secret}
       METADATA_PROVIDER: ${METADATA_PROVIDER:-}
       APPROVED_FOLDER: ${APPROVED_FOLDER:-false}

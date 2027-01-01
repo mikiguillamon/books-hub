@@ -80,7 +80,11 @@ async def main():
             ticket = await call(writer, "import", **params)
             if ticket["state"] == "awaiting_upload":
                 url = ticket["upload_url"]
-                require(url.startswith(BASE + "/control?ticket="), "upload origin")
+                origin = os.environ.get("BOOKS_ORIGIN") or BASE
+                require(url == origin + "/control?ticket=" + ticket["job_id"], "upload origin")
+                # Exercise the separate private route using the same single-use ticket.
+                # The integrated catalog route is exercised over the edge in live_edge.
+                url = BASE + "/control?ticket=" + ticket["job_id"]
                 browser.headers["Origin"] = BASE
                 login = await browser.post(
                     url, data={"action": "login", "key": first["panel"]}, follow_redirects=True

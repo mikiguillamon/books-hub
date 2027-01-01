@@ -20,8 +20,9 @@ from starlette.datastructures import Headers
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.routing import Route
 
+from .library.catalog_session import CatalogSession
 from .library.cwa import CWA, CWAError
-from .library.ledger import Ledger, Problem, now, require, uid
+from .library.ledger import Ledger, Problem, job, now, require, uid
 from .library.mail import Mailer
 from .library.service import Library
 from .library.worker import Worker
@@ -91,8 +92,9 @@ class Guard:
 
 
 class Panel:
-    def __init__(self, lib, keys, names):
+    def __init__(self, lib, keys, names, catalog):
         self.lib, self.keys, self.names = lib, keys, names
+        self.catalog = catalog
         self.sessions = {}
         self.forms = asyncio.Semaphore(2)
         self.origin = urlsplit(lib.url)
@@ -148,6 +150,20 @@ class Panel:
 
     def perform(self, owner, form, filedata):
         action = form["action"]
+        if action == "progress":
+            ids = form["ids"].split(",")
+            require(1 <= len(ids) <= 50 and all(map(uid_safe, ids)), "invalid_input")
+            results = {}
+            with self.lib.ledger.tx() as db:
+                for ident in ids:
+                    item = job(db, owner, ident)
+                    require(item["kind"] == "import", "not_found")
+                    results[ident] = {
+                        "state": item["state"],
+                        "error": item["error"],
+                        "book_id": item["data"].get("book_id"),
+                    }
+            return results
         if action in ("device", "account", "toggle_device", "rule", "toggle_rule"):
             self.lib.configure(owner, action, form)
         elif action == "upload":
@@ -155,7 +171,7 @@ class Panel:
                 form.get("ticket")
                 or self.lib.start_import(owner, form["key"], int(form["library_id"]))["job_id"]
             )
-            self.lib.receive(owner, ident, form["file"].filename, filedata)
+            return self.lib.receive(owner, ident, form["file"].filename, filedata)
         elif action in ("test", "send", "resend"):
             reason = form.get("reason", "").strip() if action == "resend" else ""
             require(action != "resend" or 4 <= len(reason) <= 200, "reason_required")
@@ -171,13 +187,33 @@ class Panel:
             self.lib.decide(owner, form["id"], action, form.get("reason", ""))
 
     async def handle(self, request):
-        if request.headers.get("host") != self.origin.netloc:
+        # A marked catalog request can never fall back to private panel login.
+        markers = request.headers.getlist("x-books-catalog")
+        integrated = bool(markers)
+        if integrated and (not self.catalog or markers != ["1"]):
+            return PlainTextResponse("Acceso restringido", 403)
+        host = self.catalog.host if integrated else self.origin.netloc
+        origin = self.catalog.origin if integrated else self.origin.geturl()
+        if request.headers.getlist("host") != [host]:
             return PlainTextResponse("Host inválido", 403)
-        if request.method == "POST" and request.headers.get("origin") != self.lib.url:
+        if request.method == "POST" and request.headers.getlist("origin") != [origin]:
             return PlainTextResponse("Origen inválido", 403)
-        self.sessions = {k: v for k, v in self.sessions.items() if v[2] > now()}
-        cookie = request.cookies.get(self.cookie)
-        session = self.sessions.get(cookie)
+        if integrated:
+            session = await self.catalog.resolve(request)
+            if not session:
+                return HTMLResponse(
+                    '<!doctype html><html lang="es"><meta charset="utf-8">'
+                    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                    "<title>Mi biblioteca</title><h1>Mi biblioteca</h1>"
+                    '<p><a href="/">Inicia sesión en la biblioteca</a> con tu cuenta de lector '
+                    "para acceder a los envíos.</p></html>",
+                    403,
+                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+                )
+        else:
+            self.sessions = {k: v for k, v in self.sessions.items() if v[2] > now()}
+            cookie = request.cookies.get(self.cookie)
+            session = self.sessions.get(cookie)
         error = None
         if request.method == "POST":
             try:
@@ -191,6 +227,8 @@ class Panel:
                     request.form(max_files=1, max_fields=16, max_part_size=8192) as form,
                 ):
                     redirect = RedirectResponse("/control", 303)
+                    if integrated and form["action"] in ("login", "logout"):
+                        return PlainTextResponse("Acceso restringido", 403)
                     if form["action"] == "login":
                         key = self.keys.get(form["key"])
                         require(key and key[1] == "panel", "invalid_login")
@@ -209,10 +247,16 @@ class Panel:
                                 request.query_params["ticket"]
                             )
                         return redirect
-                    require(
-                        session and secrets.compare_digest(session[1], form.get("csrf", "")),
-                        "invalid_session",
-                    )
+                    csrf = form.get("csrf", "")
+                    if not (
+                        session
+                        and isinstance(csrf, str)
+                        and csrf.isascii()
+                        and secrets.compare_digest(session[1], csrf)
+                    ):
+                        if integrated:
+                            return PlainTextResponse("Sesión inválida. Actualiza la página.", 403)
+                        raise Problem("invalid_session")
                     if form["action"] == "logout":
                         self.sessions.pop(cookie, None)
                         redirect.delete_cookie(self.cookie, secure=self.secure)
@@ -221,13 +265,35 @@ class Panel:
                     if form["action"] == "upload":
                         filedata = await form["file"].read(self.lib.limit + 1)
                         require(0 < len(filedata) <= self.lib.limit, "file_size")
-                    await run_in_threadpool(self.perform, session[0], form, filedata)
+                    result = await run_in_threadpool(self.perform, session[0], form, filedata)
+                    if (
+                        form["action"] in ("progress", "upload")
+                        and request.headers.get("accept") == "application/json"
+                    ):
+                        if form["action"] == "upload":
+                            result = {k: result[k] for k in ("job_id", "state", "error")}
+                        return JSONResponse(
+                            result,
+                            headers={"Cache-Control": "no-store"},
+                        )
+                    if form["action"] in (
+                        "account",
+                        "device",
+                        "toggle_device",
+                        "rule",
+                        "toggle_rule",
+                    ):
+                        redirect.headers["location"] = "/control?kindle=1#kindle"
+                    else:
+                        redirect.headers["location"] = "/control#jobs"
                     return redirect
             except (CWAError, ProviderError, Problem) as exc:
                 error = exc.code
             except KeyError, ValueError, TypeError, AttributeError, sqlite3.IntegrityError:
                 error = "invalid_input"
         ctx = {}
+        if error and request.headers.get("accept") == "application/json":
+            return JSONResponse({"error": error}, 400, headers={"Cache-Control": "no-store"})
         if session:
             raw = request.query_params.get("page", "1")
             page = max(1, int(raw)) if raw.isdecimal() and len(raw) <= 6 else 1
@@ -238,13 +304,26 @@ class Panel:
                 csrf=session[1],
                 ticket=uid_safe(request.query_params.get("ticket", "")),
             )
+        script_nonce = secrets.token_urlsafe(24)
         return HTMLResponse(
-            self.template.render(**ctx, error=error, key=uid()),
+            self.template.render(
+                **ctx,
+                error=error,
+                key=uid(),
+                integrated=integrated,
+                show_kindle=request.query_params.get("kindle") == "1" or bool(error),
+                script_nonce=script_nonce,
+                file_limit=self.lib.limit,
+            ),
             400 if error else 200,
             headers={
                 "Cache-Control": "no-store",
                 "Referrer-Policy": "no-referrer",
-                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "Content-Security-Policy": (
+                    "default-src 'none'; style-src 'unsafe-inline'; "
+                    f"script-src 'nonce-{script_nonce}'; connect-src 'self'; "
+                    "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+                ),
             },
         )
 
@@ -253,7 +332,7 @@ def uid_safe(value):
     return value if len(value) == 32 and all(c in "abcdef0123456789" for c in value) else ""
 
 
-def build(lib, users, hosts, run_worker=True):
+def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cwa_session"):
     names = {}
     keys = {}
     for user in users:
@@ -279,7 +358,12 @@ def build(lib, users, hosts, run_worker=True):
                 ).fetchone(),
                 "identity_changed",
             )
-    panel = Panel(lib, keys, names)
+    catalog = CatalogSession(books_origin, cwa_cookie, names) if books_origin else None
+    panel = Panel(lib, keys, names, catalog)
+    if catalog:
+        require(catalog.host != panel.origin.netloc, "duplicate_panel_host")
+        # Library generates upload links. Panel retains its private origin.
+        lib.url = catalog.origin
     worker = Worker(lib)
 
     def upstream_ready():
@@ -358,4 +442,10 @@ def create_app():
     lib = Library(
         Ledger(Path("/state")), clients, catalogs, Mailer(), os.environ["PANEL_URL"], limit
     )
-    return build(lib, users, os.getenv("MCP_HOSTS", "bridge:8000").split(","))
+    return build(
+        lib,
+        users,
+        os.getenv("MCP_HOSTS", "bridge:8000").split(","),
+        books_origin=os.getenv("BOOKS_ORIGIN", ""),
+        cwa_cookie=os.getenv("CWA_SESSION_COOKIE", "cwa_session"),
+    )

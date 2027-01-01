@@ -1,18 +1,27 @@
 # Del primer libro al Kindle
 
-## Preparar el lector
+## Cada vez que añadas libros
+
+1. Entra en el catálogo con tu usuario de lector. Abre **Añadir libros y Kindle** en el menú lateral. Puedes guardar el enlace `/control` en favoritos. Si acabas de iniciar sesión, vuelve a ese enlace.
+2. En **Selecciona tus libros**, elige uno o varios archivos propios. Con JavaScript puedes seleccionar hasta 50 por lote. El límite habitual es 30 MB por archivo. Si solo tienes una biblioteca disponible, queda seleccionada.
+3. Pulsa **Añadir a mi biblioteca** una vez y mantén la página abierta durante la subida. Cada archivo se comprueba por separado. Cuando aparezca **En biblioteca**, pulsa **Abrir libro** o **Volver a la biblioteca**.
+4. Si se corta la conexión, abre **Actividad → Actualizar** antes de repetir. La importación puede continuar en el servidor. Un aviso de duplicado pide comprobar si ya tienes esa edición.
+
+Elige **Añadir libros y Kindle** para que se apliquen las validaciones y las reglas de envío. La subida directa de CWA está bloqueada en el proxy. Si Apple Books muestra un EPUB que al elegirlo aparece como ZIP, puede ser una carpeta. Usa el EPUB original o una copia empaquetada y verificada. El formulario básico sin JavaScript y los enlaces temporales de MCP aceptan un único archivo.
+
+## Preparación inicial por el administrador
 
 1. El administrador crea la cuenta en CWA y marca la biblioteca personal como privada. Concede lectura, descarga y subida según necesidad. Revisa las [diferencias entre adultos y cuentas limitadas](upstream-cwa.md). No uses el administrador como lector del servicio.
-2. En la configuración privada de Coolify se vinculan el ID, nombre y credencial de CWA del lector. Cada persona recibe por un canal seguro su clave del panel. Para la aplicación Kindle solo se usa el correo de entrega. La biblioteca nunca necesita la contraseña Amazon.
+2. En la configuración privada de Coolify se vinculan el ID, nombre y credencial de CWA del lector. Activa el [acceso integrado](infra.md#una-sola-sesión-de-lector). Solo la entrada privada de respaldo requiere una clave propia. Para la aplicación Kindle solo se usa el correo de entrega. La biblioteca nunca necesita la contraseña Amazon.
 3. En **Settings → Import** de CWA, comprueba los formatos y los duplicados. Deja los PDF y CBZ sin conversión automática. Activa la reparación de EPUB, las copias de seguridad y la revisión. Mantén desactivados el autoenvío y el servidor de correo de CWA.
-4. Abre el panel privado en `/control`. En **Importar un libro** selecciona la biblioteca y un archivo propio. También puedes abrir el enlace temporal recibido por MCP. En **Actividad** pulsa **Actualizar**. Cuando figure `ready`, localiza el libro en CWA y comprueba título, autor, idioma, portada, índice y legibilidad. Para un PDF revisa además columnas, gráficos y orientación.
+4. Prueba el flujo anterior con un archivo sintético. También puedes abrir el enlace temporal recibido por MCP. En **Actividad** pulsa **Actualizar**. Cuando figure **En biblioteca** (`ready`), localiza el libro en CWA y comprueba título, autor, idioma, portada, índice y legibilidad. Para un PDF revisa además columnas, gráficos y orientación.
 
 Una importación en `review` exige comprobar el historial y las coincidencias en CWA. Una entrada en `quarantined` no llega al catálogo. No cambies la extensión para forzar su paso. Usa una nueva copia válida. Si una edición comparte título, autor o ISBN con otra, decide después de comparar idioma y edición. Compartir una biblioteca nunca activa una regla del otro lector.
 
 ## Configurar una cuenta y varios dispositivos
 
 1. En Amazon abre **Gestionar contenido y dispositivos → Preferencias → Configuración de documentos personales**. Comprueba la dirección Send to Kindle y añade el remitente autorizado del servicio en cada cuenta. Revisa la opción de archivado y las preferencias de sincronización.
-2. En **Cuentas y Kindle**, crea una etiqueta por cuenta Amazon. Añade cada dispositivo a la cuenta correcta, con un nombre distinto y su dirección. Esta versión admite direcciones `@kindle.com`. Los cambios de dirección se hacen desactivando el destino anterior y verificando uno nuevo.
+2. En **Kindle y envíos → Cuentas y Kindle**, crea una etiqueta por cuenta Amazon. Añade cada dispositivo a la cuenta correcta, con un nombre distinto y su dirección. Esta versión admite direcciones `@kindle.com`. Los cambios de dirección se hacen desactivando el destino anterior y verificando uno nuevo.
 3. Pide **Enviar prueba** cuando el administrador haya activado el canal. El servicio crea un EPUB de verificación sin contenido de tu biblioteca. Introduce en **Actividad** el código de doce caracteres que contiene. Caduca a las 24 horas. El intervalo mínimo entre nuevas pruebas de ese destino es cinco minutos.
 4. Una vez verificado, usa **Enviar libro** con el ID que muestra CWA o solicita el envío por MCP. Si el mismo archivo ya se envió a la misma cuenta, el servicio evita otra copia. Usa **Reenviar expresamente** con motivo cuando sea necesario. Al desactivar y volver a activar un Kindle, vuelve a verificarlo y revisa sus reglas.
 5. Crea una regla por destino. Escoge biblioteca, origen y, si conviene, un estante o idioma de tres letras como `spa`. Una prioridad 10 gana a una 20. Si dos dispositivos comparten cuenta, solo se selecciona uno por importación. Para dos cuentas distintas crea dos reglas. Pulsa **Activar envío automático** de forma expresa. Los PDF se envían manualmente. CBZ se conserva para el catálogo.

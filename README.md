@@ -2,16 +2,21 @@
 
 Catálogo privado en Calibre-Web Automated, solicitudes en Shelfmark y un servicio de integración para importar, aprobar y enviar libros a Kindle. El catálogo sigue siendo utilizable si un proveedor externo deja de responder.
 
-**Estado** · Probado en Linux ARM64 con datos sintéticos. Consulta los [resultados y límites](docs/acceptance.md), el [análisis de vulnerabilidades](docs/risk.md) y el [despliegue automático con Coolify](docs/infra.md). El catálogo admite HTTPS y el panel exige acceso privado. El MCP de lectura admite un dominio HTTPS separado con autenticación individual. Shelfmark permanece interno.
+**Estado** · Probado en Linux ARM64 con datos sintéticos. Consulta los [resultados y límites](docs/acceptance.md), el [análisis de vulnerabilidades](docs/risk.md) y el [despliegue automático con Coolify](docs/infra.md). El catálogo admite HTTPS y permite [añadir libros y gestionar Kindle con la sesión de lector](docs/kindle-onboarding.md). El MCP de lectura admite un dominio HTTPS separado con autenticación individual. Shelfmark permanece interno.
+
+## Añadir un libro
+
+Con el [acceso integrado](docs/infra.md#una-sola-sesión-de-lector), inicia sesión en la biblioteca, entra en **Añadir libros y Kindle**, elige los archivos y pulsa **Añadir a mi biblioteca**. Cuando aparezca **En biblioteca** puedes abrir el libro directamente. El envío automático requiere una regla activa y un dispositivo verificado.
 
 ## Arranque local
 
-Necesitas Docker Engine con BuildKit, Compose v2 o posterior, Git, Make y [uv](https://docs.astral.sh/uv/). Python 3.14 se selecciona desde el proyecto. Reserva unos 6 GiB de RAM y espacio para las imágenes y el corpus. Las pruebas usan libros sintéticos y mantienen desactivada la salida SMTP.
+Necesitas Docker Engine con BuildKit, Compose v2 o posterior, Git, Make, Node.js 22 para probar el formulario y [uv](https://docs.astral.sh/uv/). Python 3.14 se selecciona desde el proyecto. Reserva unos 6 GiB de RAM y espacio para las imágenes y el corpus. Las pruebas usan libros sintéticos y mantienen desactivada la salida SMTP.
 
 ```sh
 make init
 make dev
 make lint test live
+node --test tests/upload.test.mjs
 ```
 
 - Ejecuta `make init` una sola vez por entorno limpio. Crea un `.env` privado con contraseñas y claves aleatorias y prepara `.data`. Nunca sustituyas ese archivo si los datos ya existen. En Linux con UID distinto de 1000, asigna al UID y GID 1000 los ocho directorios de montaje indicados en [arquitectura](docs/architecture.md) antes de arrancar. La CI incluye el ejemplo.
