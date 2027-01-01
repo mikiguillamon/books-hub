@@ -87,7 +87,7 @@
                 continue;
             }
             if (!file.size || file.size > Number(form.dataset.limit)) {
-                show("Archivo vacío o demasiado grande.");
+                show(file.size ? "Supera el límite por archivo. Elige una copia más pequeña." : "El archivo está vacío.");
                 continue;
             }
             body.set("file", file);

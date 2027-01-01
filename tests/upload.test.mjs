@@ -5,14 +5,14 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../src/upload.js", import.meta.url), "utf8");
 
-function page(names, reply, progress = () => ({ok:false})) {
+function page(names, reply, progress = () => ({ok:false}), limit = 1000) {
     const rows = [];
-    const file = {files: names.map(name => ({name, size: 12}))};
+    const file = {files: names.map(name => typeof name === "string" ? {name, size: 12} : name)};
     const button = {};
     let submit;
     const elements = {
         upload: {
-            elements: {file}, dataset: {limit: "1000", catalog: "yes"},
+            elements: {file}, dataset: {limit: String(limit), catalog: "yes"},
             querySelector: () => button,
             addEventListener: (_, fn) => {submit = fn;},
         },
@@ -79,4 +79,16 @@ test("reject oversized batches before uploading", async () => {
     const p = page(Array(51).fill("a.epub"), () => assert.fail());
     await p.run();
     assert.equal(p.calls.length, 0);
+});
+
+test("apply size limits per book and continue past oversized files and HTTP 413", async () => {
+    const files = Array.from({length: 26}, (_, i) => ({name: i + ".pdf", size: 6500000}));
+    files[1].size = 31000000;
+    const p = page(files, i => i === 2 ? {ok:false, status:413} :
+        {ok:true, json:async () => ({state:"queued", job_id:String(i)})}, undefined, 30000000);
+    await p.run();
+    assert.deepEqual(p.calls.map(([name]) => name), files.filter((_, i) => i !== 1).map(f => f.name));
+    assert.match(p.rows[1].textContent, /límite por archivo/);
+    assert.match(p.rows[2].textContent, /límite de subida/);
+    assert.match(p.rows.at(-1).textContent, /En cola/);
 });

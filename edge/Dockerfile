@@ -7,4 +7,5 @@ FROM base AS mcp-read
 COPY mcp.conf /etc/nginx/conf.d/default.conf
 
 FROM base AS catalog
+COPY catalog.inc /etc/nginx/catalog.inc
 COPY proxy.conf /etc/nginx/conf.d/default.conf

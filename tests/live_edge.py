@@ -29,12 +29,15 @@ def check_reader(client):
     login = post("/api/v1/auth/login", username=user["name"], password=user["password"])
     assert login.status_code == 200 and login.json()["id"] == user["cwa_id"]
     client.headers["Cookie"] = name + "=" + client.cookies[name]
+    assert login.json()["role"]["upload"] is False
+    assert client.get("/api/v1/auth/me").json()["role"]["upload"] is False
     panel = client.get(
         "/control", headers={"X-Books-Catalog": "0", "X-Forwarded-For": "203.0.113.1"}
     )
     assert panel.status_code == 200 and "Volver a la biblioteca" in panel.text
     assert "Clave de acceso" not in panel.text and user["name"] in panel.text
     assert "no-store" in panel.headers["cache-control"]
+    assert 'id="upload"' in panel.text and "Añadir a mi biblioteca" in panel.text
     assert client.get("/control?page=1").status_code == 200
     assert client.get("/control/").status_code == 403
     csrf = re.search(r'name="csrf" value="([a-f0-9]+)"', panel.text)[1]
@@ -70,13 +73,17 @@ def check():
             ("/metrics", 403),
             ("/mcp", 403),
             ("/api/v1/upload", 403),
-            ("/upload", 403),
+            ("/upload", 302),
         ):
             response = client.get(path)
             assert response.status_code == status, (path, response.status_code)
             assert response.headers["cache-control"] == "private, no-store"
             assert response.headers["x-content-type-options"] == "nosniff"
             assert response.headers["strict-transport-security"] == "max-age=31536000"
+        assert client.get("/upload?test=1").headers["location"] == "/control"
+        assert client.post("/upload", content=b"test").status_code == 403
+        direct = client.post("/api/v1/upload", content=b"test")
+        assert direct.status_code == 403 and "/control" in direct.json()["error"]["message"]
         csrf = client.get("/api/v1/auth/csrf")
         csrf.raise_for_status()
         cookies = csrf.headers.get_list("set-cookie")

@@ -1,0 +1,12 @@
+limit_req zone=library burst=120 nodelay;
+set $backend cwa:8083;
+proxy_pass http://$backend;
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto https;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_cookie_flags ~ secure httponly samesite=lax;
+proxy_hide_header Cache-Control;
+proxy_hide_header X-Content-Type-Options;
+proxy_hide_header Strict-Transport-Security;
+proxy_hide_header Referrer-Policy;
+proxy_read_timeout 120s;

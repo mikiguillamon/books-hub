@@ -3,11 +3,11 @@
 ## Cada vez que añadas libros
 
 1. Entra en el catálogo con tu usuario de lector. Abre **Añadir libros y Kindle** en el menú lateral. Puedes guardar el enlace `/control` en favoritos. Si acabas de iniciar sesión, vuelve a ese enlace.
-2. En **Selecciona tus libros**, elige uno o varios archivos propios. Con JavaScript puedes seleccionar hasta 50 por lote. El límite habitual es 30 MB por archivo. Si solo tienes una biblioteca disponible, queda seleccionada.
+2. En **Selecciona tus libros**, elige uno o varios archivos propios. Con JavaScript puedes seleccionar hasta 50 por lote. El límite habitual es 30 MB por archivo. El conjunto puede superar ese tamaño. Si solo tienes una biblioteca disponible, queda seleccionada.
 3. Pulsa **Añadir a mi biblioteca** una vez y mantén la página abierta durante la subida. Cada archivo se comprueba por separado. Cuando aparezca **En biblioteca**, pulsa **Abrir libro** o **Volver a la biblioteca**.
 4. Si se corta la conexión, abre **Actividad → Actualizar** antes de repetir. La importación puede continuar en el servidor. Un aviso de duplicado pide comprobar si ya tienes esa edición.
 
-Elige **Añadir libros y Kindle** para que se apliquen las validaciones y las reglas de envío. La subida directa de CWA está bloqueada en el proxy. Si Apple Books muestra un EPUB que al elegirlo aparece como ZIP, puede ser una carpeta. Usa el EPUB original o una copia empaquetada y verificada. El formulario básico sin JavaScript y los enlaces temporales de MCP aceptan un único archivo.
+Elige **Añadir libros y Kindle** para que se apliquen las validaciones y las reglas de envío. Si tienes abierta una pestaña antigua con **Upload books** y aparece el error 413, comprueba **Actividad** y vuelve a seleccionar solo los archivos pendientes en **Añadir libros y Kindle**. El enlace directo `/upload` abre este mismo formulario. El tamaño máximo del mensaje de correo incluye la codificación y puede ser inferior al de subida. Si Apple Books muestra un EPUB que al elegirlo aparece como ZIP, puede ser una carpeta. Usa el EPUB original o una copia empaquetada y verificada. El formulario básico sin JavaScript y los enlaces temporales de MCP aceptan un único archivo.
 
 ## Preparación inicial por el administrador
 
