@@ -266,12 +266,12 @@ class Transfers:
         except TimeoutError, httpx.TimeoutException:
             raise Problem("attachment_timeout") from None
         except httpx.ConnectError as exc:
-            cause = exc.__cause__
+            cause = exc
             while cause:
                 if isinstance(cause, ssl.SSLError):
                     trace.phase = "tls"
                     raise Problem("attachment_tls_failed") from None
-                cause = cause.__cause__
+                cause = cause.__cause__ or cause.__context__
             raise Problem("attachment_connection_failed") from None
         except httpx.HTTPError, OSError:
             raise Problem("attachment_download_failed") from None

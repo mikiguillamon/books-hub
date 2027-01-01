@@ -210,8 +210,11 @@ def test_download_response_failures(status, headers, content, details, error):
 def test_tls_failure_gets_a_distinct_code():
     def fail(_):
         try:
-            raise ssl.SSLCertVerificationError("synthetic TLS error")
-        except ssl.SSLCertVerificationError as exc:
+            try:
+                raise ssl.SSLCertVerificationError("synthetic TLS error")
+            except ssl.SSLCertVerificationError:
+                raise httpx.ConnectError("transport suppressed TLS context") from None
+        except httpx.ConnectError as exc:
             raise httpx.ConnectError("connection failed") from exc
 
     audit = trace()
