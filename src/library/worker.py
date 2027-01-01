@@ -8,6 +8,7 @@ from src.providers import ProviderError
 from .cwa import CWAError
 from .ingest import InvalidBook, digest, store, validate
 from .ledger import Problem, job, now, require, transition
+from .mail import attachment_title
 from .service import claim, device, matches
 from .verification import challenge
 
@@ -134,6 +135,7 @@ class Worker:
         require(self.lib.mailer.enabled, "delivery_disabled")
         client = self.lib.clients[owner]
         if d["test"]:
+            title = "Verificación Kindle"
             d["challenge"], content = challenge()
             fmt = "epub"
             checksum = digest(content)
@@ -141,6 +143,7 @@ class Worker:
             book = client.get_book(d["book_id"])
             require(self.lib.can_send(owner, book), "distribution_denied")
             require(book["last_modified"] == d["version"], "version_changed")
+            title = attachment_title(book["title"], d["book_id"])
             fmt = "epub" if "EPUB" in book["formats"] and not d.get("prefer_pdf") else "pdf"
             require(fmt.upper() in book["formats"], "unsupported_format")
             content = validate(
@@ -172,7 +175,7 @@ class Worker:
                 return
             j["attempts"] += 1
             transition(db, j, "sending")
-        status = self.lib.mailer.send(target["address"], d["message_id"], fmt, content)
+        status = self.lib.mailer.send(target["address"], d["message_id"], fmt, content, title)
         if status == "smtp_accepted":
             self.finish(j, "smtp_accepted")
         elif status == "uncertain":

@@ -25,7 +25,11 @@ Una importación en `review` exige comprobar el historial y las coincidencias en
 3. En **Actividad** pulsa **Actualizar**. Comprueba el nombre del dispositivo junto al campo. Escribe ahí los 12 caracteres del documento y pulsa **Verificar y enviar los nuevos EPUB y PDF a este Kindle**. La opción aparece con una única biblioteca de destino personal privada y sin reglas previas. **Solo verificar** deja el envío automático desactivado.
 4. Comprueba que la regla figure como **Activo**. Puedes pausarla desde **Kindle y envíos**. Importa después tus libros por **Añadir libros y Kindle**. La regla se aplica a nuevas importaciones completadas y válidas. Las que ya terminaron necesitan un envío manual.
 
-Se conserva el PDF tal cual. Un libro que llegue como EPUB o se convierta a EPUB se envía en ese formato. Se excluyen CBZ, archivos en cuarentena o en revisión y mensajes que excedan los límites del servicio. No hace falta duplicar la regla para la app móvil de una misma cuenta.
+Se conserva el PDF tal cual. La primera página del PDF puede contener una portada y aun así Kindle puede mostrar un icono genérico. Si quieres letra ajustable, prioriza un EPUB con portada e índice. Comprueba el resultado de una conversión antes de enviar más copias. Los escaneos y las páginas con columnas pueden perder legibilidad al convertirlos.
+
+El adjunto usa el título del catálogo depurado. Si el título es un identificador de almacenamiento, se utiliza «Libro» y el número de la ficha. Esto se aplica a nuevos envíos. No renombra los documentos ya entregados.
+
+Un libro que llegue como EPUB o se convierta a EPUB se envía en ese formato. Se excluyen CBZ, archivos en cuarentena o en revisión y mensajes que excedan los límites del servicio. No hace falta duplicar la regla para la app móvil de una misma cuenta.
 
 ## Configurar una cuenta y varios dispositivos
 

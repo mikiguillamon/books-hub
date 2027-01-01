@@ -1,8 +1,24 @@
 import os
+import re
 import smtplib
 import ssl
+import unicodedata
 from email.message import EmailMessage
 from email.policy import SMTP
+
+
+def attachment_title(title, book_id):
+    """Keep the catalog title, never a staging hash or a filesystem path."""
+    title = unicodedata.normalize("NFC", title or "")
+    safe = "".join(
+        c if c.isalnum() or c in " .,_-'’()&¡!¿" or unicodedata.category(c).startswith("M") else " "
+        for c in title
+    )
+    safe = " ".join(safe.split()).strip(" .")
+    safe = re.sub(r"(?i)\.(?:pdf|epub)$", "", safe).strip(" .")
+    if not any(c.isalnum() for c in safe) or re.fullmatch(r"[a-fA-F0-9]{32,64}", safe):
+        return f"Libro {book_id}"
+    return safe.encode()[:140].decode(errors="ignore").rstrip(" .")
 
 
 def classify(code):
@@ -23,7 +39,7 @@ class Mailer:
         if self.enabled and not all((self.host, self.sender, self.user, self.password)):
             raise ValueError("Incomplete SMTP settings")
 
-    def send(self, address, message_id, fmt, content):
+    def send(self, address, message_id, fmt, content, title):
         if not self.enabled:
             return "disabled"
         message = EmailMessage(policy=SMTP)
@@ -36,7 +52,7 @@ class Mailer:
             content,
             maintype="application",
             subtype="epub+zip" if fmt == "epub" else "pdf",
-            filename="document." + fmt,
+            filename=f"{title}.{fmt}",
         )
         wire = message.as_bytes()
         if len(wire) > self.limit:

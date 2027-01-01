@@ -162,7 +162,7 @@ def test_smtp_transport(server_tls, monkeypatch, port, result, expected):
     with client, peer, ThreadPoolExecutor(max_workers=1) as pool:
         peer.settimeout(5)
         pending = pool.submit(exchange, peer, context, port, result)
-        status = Mailer().send("reader@example.invalid", MESSAGE_ID, "epub", BOOK)
+        status = Mailer().send("reader@example.invalid", MESSAGE_ID, "epub", BOOK, "La canción")
         message = pending.result(timeout=6)
     assert status == expected
     if expected == "tls_error":
@@ -171,4 +171,40 @@ def test_smtp_transport(server_tls, monkeypatch, port, result, expected):
         assert message["Message-ID"] == MESSAGE_ID
         (attachment,) = message.iter_attachments()
         assert attachment.get_content_type() == "application/epub+zip"
+        assert attachment.get_filename() == "La canción.epub"
         assert attachment.get_payload(decode=True) == BOOK
+
+
+def test_pdf_attachment_uses_safe_catalog_title_without_changing_content(monkeypatch):
+    from unittest.mock import patch
+
+    from src.library.mail import attachment_title
+
+    for key in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM"):
+        monkeypatch.setenv(key, "sender@example.invalid")
+    monkeypatch.setenv("SMTP_PORT", "465")
+    monkeypatch.setenv("DELIVERY_ENABLED", "true")
+    title = attachment_title("../La cancio\u0301n:\r\n del mar.PDF", 42)
+    assert title == "La canción del mar"
+    pdf = (Path(__file__).parent / "fixtures" / "complex.pdf").read_bytes()
+    with patch("smtplib.SMTP_SSL") as smtp:
+        server = smtp.return_value
+        server.mail.return_value = server.rcpt.return_value = server.data.return_value = (250, b"")
+        assert (
+            Mailer().send("reader@example.invalid", MESSAGE_ID, "pdf", pdf, title)
+            == "smtp_accepted"
+        )
+    message = BytesParser(policy=policy.default).parsebytes(server.data.call_args.args[0])
+    assert message["Subject"] == "Documento personal"
+    (attachment,) = message.iter_attachments()
+    assert attachment.get_filename() == "La canción del mar.pdf"
+    assert attachment.get_content_type() == "application/pdf"
+    assert attachment.get_payload(decode=True) == pdf
+
+
+def test_attachment_name_fallback_and_bound():
+    from src.library.mail import attachment_title
+
+    for title in ("", "a" * 64 + ".pdf", "../", "\u202e"):
+        assert attachment_title(title, 42) == "Libro 42"
+    assert attachment_title("漢" * 100, 1) == "漢" * 46

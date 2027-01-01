@@ -303,7 +303,10 @@ def test_smtp(data, expected):
             connection.data.return_value = (data, b"")
         else:
             connection.data.side_effect = data
-        assert Mailer().send("test@kindle.com", "<abc@example.invalid>", "epub", BOOK) == expected
+        assert (
+            Mailer().send("test@kindle.com", "<abc@example.invalid>", "epub", BOOK, "Libro")
+            == expected
+        )
         connection.starttls.assert_called_once()
         connection.login.assert_called_once()
         assert b"Message-ID: <abc@example.invalid>" in connection.data.call_args.args[0]
@@ -479,6 +482,7 @@ def test_confirm_all_requires_private_proof_then_sends_each_format_once(lib):
         advance(lib)
     assert [c.args[2] for c in lib.mailer.send.call_args_list] == ["epub", "pdf"]
     assert lib.mailer.send.call_args.args[3] == pdf
+    assert [c.args[4] for c in lib.mailer.send.call_args_list] == ["Ejemplo", "Ejemplo"]
     assert {c.args[0] for c in lib.mailer.send.call_args_list} == {"ereader@kindle.com"}
 
 
