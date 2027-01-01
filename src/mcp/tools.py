@@ -1,191 +1,442 @@
 """The same strict models generate discovery schemas and validate every call."""
 
 import json
-from typing import Annotated, Literal
 
 from mcp.server import Server
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from mcp import types
 from src.library.cwa import CWAError
-from src.library.ledger import Problem, require, uid
+from src.library.edition import prepare_edition
+from src.library.ingest import InvalidBook, digest, validate
+from src.library.ledger import Problem, event, job, mcp_actor, require, reserve, transition, uid
+from src.library.service import public
+from src.library.transfers import CHUNK_LIMIT, TTL, filename
 from src.providers import ProviderError
 
-Id = Annotated[int, Field(gt=0, le=2147483647)]
-Token = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
-Text = Annotated[str, Field(min_length=1, max_length=160)]
+from .auth import JOB_PERMISSION, Grant, check_job, legacy_grant
+from .catalog import LEGACY_TOOLS, PERMISSIONS, TOOLS, Write
 
 
-class Input(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+def allowed(lib, grant, name):
+    if grant.legacy:
+        if name not in LEGACY_TOOLS and not (name == "library_import_file" and lib.transfers.hosts):
+            return False
+    if grant.libraries is not None and name in {
+        "library_find_duplicates",
+        "library_manage_shelves",
+        "library_delete_shelf",
+        "library_admin_health",
+    }:
+        return False
+    if (
+        name
+        in {
+            "library_import_file",
+            "library_import_batch",
+            "library_import_from_url",
+            "library_update_cover",
+        }
+        and not lib.transfers.hosts
+    ):
+        return False
+    if name == "library_request_book" and "providers:read" not in grant.permissions:
+        return False
+    if name == "library_set_provider_enabled" and (
+        grant.owner not in lib.provider_admins
+        or "admin:manage" not in grant.permissions
+        or grant.libraries is not None
+    ):
+        return False
+    if name == "library_manage_job":
+        return bool(grant.permissions.intersection(JOB_PERMISSION.values()))
+    if name in {"library_job_status", "library_list_jobs"}:
+        return bool(
+            grant.permissions.intersection(
+                {"library:read", "kindle:read", *JOB_PERMISSION.values()}
+            )
+        )
+    return PERMISSIONS[name] in grant.permissions
 
 
-class Page(Input):
-    page: Id = 1
-    per_page: int = Field(20, ge=1, le=50)
+def scoped_job(lib, grant, ident, *, effect=False):
+    with lib.ledger.tx() as db:
+        j = job(db, grant.owner, ident)
+    if not grant.legacy:
+        permission = JOB_PERMISSION.get(j["kind"])
+        read_permission = {
+            "send": "kindle:read",
+            "rule": "kindle:read",
+            "provider_change": "admin:manage",
+        }.get(j["kind"], "library:read")
+        require(
+            permission in grant.permissions
+            or (not effect and read_permission in grant.permissions),
+            "not_found",
+        )
+    check_job(lib, grant, j, effect=effect)
+    return j
 
 
-class Search(Page):
-    query: str = Field(default="", max_length=160)
-    library_id: Id | None = None
+def attempt(fn):
+    try:
+        return fn()
+    except (Problem, CWAError, ProviderError) as exc:
+        return {"error": exc.code}
 
 
-class Book(Input):
-    book_id: Id
-
-
-class Status(Input):
-    job_id: Token
-
-
-class External(Input):
-    query: Text
-    language: str | None = Field(default=None, pattern="^[a-z]{2,3}$")
-    formats: list[Literal["epub", "mobi", "pdf", "docx", "cbz", "fb2"]] = Field(
-        default_factory=list, max_length=6
+def import_ref(lib, grant, key, *, file, library_id, sha256=None, size=None, **options):
+    name = filename(file["file_name"], file["mime_type"])
+    return lib.transfers.begin(
+        grant,
+        key,
+        library_id,
+        dict(
+            mode="reference",
+            name=name,
+            size=size,
+            sha256=sha256,
+            reference=digest(file["file_id"].encode()),
+        ),
+        url=file["download_url"],
+        **options,
     )
-    cursor: int = Field(default=0, ge=0, le=499)
 
 
-class Write(Input):
-    idempotency_key: str = Field(pattern=r"^[a-zA-Z0-9_.-]{8,100}$")
-
-
-class Import(Write):
-    library_id: Id
-
-
-class Request(Import):
-    result_id: str = Field(
-        pattern=r"^(folder:[a-f0-9]{64}|shelfmark:[A-Za-z0-9_-]{1,96}:[a-f0-9]{32})$"
-    )
-
-
-class Delivery(Write, Book):
-    device_id: Token
-
-
-class Shelf(Write):
-    action: Literal["create", "add", "remove"]
-    shelf_id: Id | None = None
-    book_id: Id | None = None
-    name: Text | None = None
-
-
-class Changes(Input):
-    title: Text | None = None
-    authors: list[Text] | None = Field(default=None, min_length=1, max_length=20)
-    languages: list[Text] | None = Field(default=None, max_length=10)
-    tags: list[Text] | None = Field(default=None, max_length=30)
-    publisher: Text | None = None
-    pubdate: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
-
-
-class Delete(Write, Book):
-    pass
-
-
-class Metadata(Delete):
-    changes: Changes
-
-
-TOOLS = {
-    "library_list": (Input, "Bibliotecas visibles y estanterías privadas del lector."),
-    "library_search": (Search, "Buscar en el catálogo visible. Deja query vacía para navegar."),
-    "library_get_book": (Book, "Ficha y formatos de un libro visible."),
-    "library_find_external": (External, "Buscar metadatos o archivos de fuentes autorizadas."),
-    "library_job_status": (Status, "Consultar una operación propia. SMTP no acredita recepción."),
-    "library_list_devices": (Input, "Destinos propios sin direcciones de correo."),
-    "library_find_duplicates": (Page, "Consultar candidatos de CWA sin fusionar ediciones."),
-    "library_request_book": (
-        Request,
-        "Solicitar en Shelfmark o importar desde el directorio autorizado.",
-    ),
-    "library_import": (Import, "Crear enlace privado de un solo uso, válido durante 15 minutos."),
-    "library_send_to_kindle": (Delivery, "Encolar una entrega a un destino propio ya verificado."),
-    "library_manage_shelves": (
-        Shelf,
-        "Proponer un cambio de estantería privada. Requiere aprobación en el panel.",
-    ),
-    "library_update_metadata": (
-        Metadata,
-        "Proponer cambios en un libro privado. Requiere aprobación en el panel.",
-    ),
-    "library_delete_book": (
-        Delete,
-        "Proponer borrado de un libro privado. Requiere aprobación en el panel.",
-    ),
-}
+def manage_rule(lib, grant, key, p):
+    owner = grant.owner
+    action = p["action"]
+    if action == "create":
+        require({"library_id", "device_id"} <= p.keys() and "rule_id" not in p, "invalid_input")
+        require(
+            any(
+                row["id"] == p["library_id"] and row["is_private"] and row["kind"] == "own"
+                for row in lib.clients[owner].libraries()
+            ),
+            "distribution_denied",
+        )
+        if p.get("shelf_id"):
+            require(
+                grant.libraries is None
+                and p["shelf_id"] in {row["id"] for row in lib.clients[owner].shelves()},
+                "not_found",
+            )
+    else:
+        require(
+            "rule_id" in p and not {"library_id", "device_id", "shelf_id"} & p.keys(),
+            "invalid_input",
+        )
+    with lib.ledger.tx() as db:
+        data = dict(p)
+        if action != "create":
+            rule = db.execute(
+                "SELECT library, device FROM rules WHERE owner=? AND id=?", (owner, p["rule_id"])
+            ).fetchone()
+            require(rule, "not_found")
+            grant.library(rule["library"])
+            grant.device(rule["device"])
+            data.update(library_id=rule["library"], device_id=rule["device"])
+        j, fresh = reserve(db, owner, "rule", key, p, "ready", data)
+        if fresh:
+            if action == "create":
+                j["data"]["rule_id"] = lib.configure(
+                    owner, "rule", dict(p, shelf=p.get("shelf_id"))
+                )
+            else:
+                lib.configure(owner, "set_rule", dict(id=p["rule_id"], active=action == "enable"))
+            transition(db, j, "ready")
+    return public(j)
 
 
 def execute(lib, identity, name, args):
-    owner, scope = identity
+    grant = identity if isinstance(identity, Grant) else legacy_grant(*identity)
     require(name in TOOLS, "unknown_tool")
     model = TOOLS[name][0]
-    require(not issubclass(model, Write) or scope == "write", "read_only")
+    require(allowed(lib, grant, name), "read_only" if grant.legacy == "read" else "denied")
     p = model.model_validate(args).model_dump(exclude_none=True)
+    actor = mcp_actor.set(grant.actor if isinstance(identity, Grant) else None)
+    try:
+        return dispatch(lib, grant, name, p)
+    finally:
+        mcp_actor.reset(actor)
+
+
+def dispatch(lib, grant, name, p):
+    owner = grant.owner
     client = lib.clients[owner]
     key = p.pop("idempotency_key", None)
+    if key:
+        key = grant.key(key)
+    if p.get("library_id"):
+        grant.library(p["library_id"])
+    if p.get("device_id"):
+        grant.device(p["device_id"])
+    if p.get("book_id"):
+        book = client.get_book(p["book_id"])
+        grant.book(
+            book,
+            edit=name
+            in {
+                "library_delete_book",
+                "library_update_metadata",
+                "library_convert_book",
+                "library_remove_format",
+                "library_update_cover",
+            },
+        )
+        if grant.libraries is not None:
+            book["library_ids"] = sorted(set(book["library_ids"]) & grant.libraries)
+            book.pop("shelf_ids", None)
+    if name in {"library_search", "library_get_stats"} and grant.libraries is not None:
+        if "library_id" not in p:
+            require(len(grant.libraries) == 1, "library_required")
+            p["library_id"] = next(iter(grant.libraries))
     match name:
         case "library_list":
-            return dict(libraries=client.libraries(), shelves=client.shelves())
+            libraries = client.libraries()
+            if grant.libraries is not None:
+                libraries = [item for item in libraries if item["id"] in grant.libraries]
+            return dict(
+                libraries=libraries, shelves=client.shelves() if grant.libraries is None else []
+            )
         case "library_search":
             return client.search(**p)
+        case "library_get_stats":
+            result = client.search("", per_page=1, **p)
+            return {"book_count": result["total"], "library_id": p.get("library_id")}
         case "library_get_book":
-            return client.get_book(**p)
+            return book
+        case "library_list_formats":
+            return {"formats": book["formats"]}
+        case "library_download_book":
+            require(p["format"].upper() in book["formats"], "format_not_found")
+            return {"download_path": f"/files/{p['book_id']}/{p['format']}", "format": p["format"]}
+        case "library_convert_book" | "library_remove_format":
+            convert = name == "library_convert_book"
+            field = "source_format" if convert else "format"
+            p[field] = p[field].upper()
+            require(
+                p[field] in book["formats"]
+                and ("EPUB" not in book["formats"] if convert else len(book["formats"]) > 1),
+                "format_unavailable",
+            )
+            return lib.propose(
+                owner, key, "convert" if convert else "remove_format", p, approval=not convert
+            )
+        case "library_validate_book":
+            fmt = p["format"]
+            require(fmt.upper() in book["formats"], "format_not_found")
+            raw = client.download(p["book_id"], fmt.upper(), lib.limit)
+            if fmt == "epub":
+                cleaned, quality = prepare_edition(raw, {}, lib.limit)
+                return {
+                    "format": fmt,
+                    "sha256": digest(raw),
+                    "size": len(raw),
+                    "needs_normalization": cleaned != raw,
+                    "quality": quality,
+                }
+            validate(raw, fmt, lib.limit)
+            return {"format": fmt, "sha256": digest(raw), "size": len(raw)}
         case "library_find_duplicates":
             return client.find_duplicates(**p)
-        case "library_list_devices":
-            return {"devices": lib.devices(owner)}
+        case "library_list_devices" | "library_get_device":
+            devices = [
+                d for d in lib.devices(owner) if grant.devices is None or d["id"] in grant.devices
+            ]
+            if name == "library_get_device":
+                selected = next((d for d in devices if d["id"] == p["device_id"]), None)
+                require(selected, "not_found")
+                return selected
+            return {"devices": devices}
+        case "library_list_delivery_rules":
+            with lib.ledger.tx() as db:
+                return {
+                    "rules": [
+                        dict(row)
+                        for row in db.execute(
+                            """SELECT id,device,library,language,source,shelf,priority,active
+                    FROM rules WHERE owner=? ORDER BY priority,id""",
+                            (owner,),
+                        )
+                        if (grant.libraries is None or row["library"] in grant.libraries)
+                        and (grant.devices is None or row["device"] in grant.devices)
+                    ]
+                }
+        case "library_manage_delivery_rules":
+            return manage_rule(lib, grant, key, p)
         case "library_find_external":
             return lib.catalog(owner).search(**p)
+        case "library_get_external_result":
+            return lib.catalog(owner).resolve(**p)
+        case "library_list_providers":
+            return {"providers": lib.catalog(owner).capabilities()}
+        case "library_set_provider_enabled":
+            return lib.set_provider_enabled(owner, key, p["provider"], p["enabled"])
         case "library_job_status":
+            scoped_job(lib, grant, p["job_id"])
             return lib.status(owner, p["job_id"])
+        case "library_list_jobs":
+            with lib.ledger.tx() as db:
+                rows = db.execute(
+                    """SELECT id FROM jobs WHERE owner=? AND kind!='job_action' AND (? IS NULL OR kind=?)
+                    AND (?=0 OR error IS NOT NULL) ORDER BY created DESC,rowid DESC LIMIT ? OFFSET ?""",
+                    (
+                        owner,
+                        p.get("kind"),
+                        p.get("kind"),
+                        p["errors_only"],
+                        p["per_page"],
+                        (p["page"] - 1) * p["per_page"],
+                    ),
+                ).fetchall()
+            jobs = []
+            for row in rows:
+                try:
+                    jobs.append(public(scoped_job(lib, grant, row["id"])))
+                except Problem, CWAError:
+                    continue
+            return {
+                "jobs": jobs,
+                "next_page": p["page"] + 1 if len(rows) == p["per_page"] else None,
+            }
+        case "library_manage_job":
+            scoped_job(lib, grant, p["job_id"], effect=True)
+            with lib.ledger.tx() as db:
+                action, fresh = reserve(db, owner, "job_action", key, p, "ready")
+                if fresh:
+                    j = job(db, owner, p["job_id"])
+                    require(j["state"] not in {"uncertain", "submitting", "sending", "mutating"})
+                    if p["action"] == "retry":
+                        require(
+                            j["kind"] == "send"
+                            and j["state"] == "failed"
+                            and j["error"] == "smtp_transient",
+                            "retry_not_safe",
+                        )
+                    action["data"]["job_result"] = lib.decide(
+                        owner, p["job_id"], p["action"], p.get("reason", "")
+                    )
+                    transition(db, action, "ready")
+            return action["data"]["job_result"]
         case "library_request_book" | "library_import":
+            if name == "library_request_book" and not grant.legacy:
+                result = lib.catalog(owner).resolve(p["result_id"])
+                require(result["action"] in {"acquire", "request"}, "provider_acquisition_denied")
             return lib.start_import(owner, key, **p)
+        case "library_import_file":
+            return import_ref(lib, grant, key, **p)
+        case "library_update_cover":
+            return lib.transfers.cover(grant, key, book, p["file"], p["file"]["download_url"])
+        case "library_import_from_url":
+            file = dict(
+                file_id=p.pop("reference_id"),
+                file_name=p.pop("filename"),
+                mime_type=p.pop("mime_type"),
+                download_url=p.pop("download_url"),
+            )
+            return import_ref(lib, grant, key, file=file, **p)
+        case "library_import_batch":
+            files = p.pop("files")
+            return {
+                "items": [
+                    attempt(lambda: import_ref(lib, grant, f"{key}/{i}", file=file, **p))
+                    for i, file in enumerate(files)
+                ]
+            }
+        case "library_upload_begin":
+            transfer = dict(
+                mode="binary",
+                name=filename(p.pop("filename"), p.pop("mime_type")),
+                size=p.pop("size"),
+                sha256=p.pop("sha256"),
+            )
+            result = lib.transfers.begin(grant, key, transfer=transfer, **p)
+            return dict(
+                result,
+                transfer_path=f"/transfers/{result['job_id']}",
+                max_chunk_bytes=CHUNK_LIMIT,
+                expires=result["created"] + TTL,
+            )
         case "library_send_to_kindle":
             return lib.send(owner, key, **p)
+        case "library_resend_to_kindle":
+            previous = scoped_job(lib, grant, p["delivery_id"], effect=True)
+            return lib.resend(owner, key, previous, p["reason"])
+        case "library_send_batch_to_kindle":
+
+            def send(book_id):
+                grant.book(client.get_book(book_id))
+                return lib.send(owner, f"{key}/{book_id}", book_id, p["device_id"])
+
+            return {
+                "items": [
+                    {"book_id": ident, **attempt(lambda: send(ident))}
+                    for ident in dict.fromkeys(p["book_ids"])
+                ]
+            }
         case "library_manage_shelves":
-            require(
-                set(p)
-                == (
-                    {"action", "name"}
-                    if p["action"] == "create"
-                    else {"action", "book_id", "shelf_id"}
-                ),
-                "invalid_input",
-            )
-            return lib.propose(owner, key, "shelf", p)
+            action = p["action"]
+            fields = {
+                "create": {"name"},
+                "rename": {"name", "shelf_id"},
+                "add": {"book_id", "shelf_id"},
+                "remove": {"book_id", "shelf_id"},
+            }
+            require(set(p) == fields[action] | {"action"}, "invalid_input")
+            require(not grant.legacy or action in {"create", "add", "remove"}, "denied")
+            return lib.propose(owner, key, "shelf", p, approval=bool(grant.legacy))
+        case "library_delete_shelf":
+            return lib.propose(owner, key, "shelf", dict(p, action="delete"))
         case "library_update_metadata":
             require(p["changes"], "invalid_input")
-            return lib.propose(owner, key, "metadata", p)
+            return lib.propose(owner, key, "metadata", p, approval=bool(grant.legacy))
         case "library_delete_book":
             return lib.propose(owner, key, "delete", p)
+        case "library_admin_health":
+            return dict(ledger="ok", jobs=lib.ledger.metrics())
 
 
 def application(lib, hosts, routes):
     async def listing(context, params):
-        scope = context.request.scope["library_identity"][1]
+        grant = context.request.scope["library_identity"]
         tools = []
         for name, (model, description) in TOOLS.items():
             read = not issubclass(model, Write)
-            if read or scope == "write":
+            if allowed(lib, grant, name):
+                field = {
+                    "library_import_file": "file",
+                    "library_import_batch": "files",
+                    "library_update_cover": "file",
+                }.get(name)
                 tools.append(
                     types.Tool(
                         name=name,
                         description=description,
                         inputSchema=model.model_json_schema(),
+                        meta={"openai/fileParams": [field]} if field else None,
                         annotations=types.ToolAnnotations(
                             readOnlyHint=read,
                             idempotentHint=True,
-                            destructiveHint=name == "library_delete_book",
+                            destructiveHint=name
+                            in {
+                                "library_delete_book",
+                                "library_remove_format",
+                                "library_delete_shelf",
+                            },
                             openWorldHint=name
                             in (
                                 "library_request_book",
                                 "library_find_external",
                                 "library_send_to_kindle",
+                                "library_send_batch_to_kindle",
+                                "library_resend_to_kindle",
+                                "library_import_file",
+                                "library_import_batch",
+                                "library_import_from_url",
+                                "library_update_cover",
                             ),
                         ),
                     )
@@ -201,17 +452,30 @@ def application(lib, hosts, routes):
             )
         except ValidationError:
             payload["error"] = "invalid_input"
-        except (Problem, CWAError, ProviderError) as exc:
+        except (Problem, CWAError, ProviderError, InvalidBook) as exc:
             payload["error"] = exc.code
         except Exception:
             payload["error"] = "internal_error"
+        if params.name in TOOLS and issubclass(TOOLS[params.name][0], Write):
+
+            def audit():
+                with lib.ledger.tx() as db:
+                    event(
+                        db,
+                        identity.owner,
+                        payload["correlation_id"],
+                        f"mcp/{identity.kind}/{identity.id}/{params.name}/"
+                        + ("error" if "error" in payload else "accepted"),
+                    )
+
+            await run_in_threadpool(audit)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))],
             structuredContent=payload,
             isError="error" in payload,
         )
 
-    sdk = Server("personal-library", version="0.1.0", on_list_tools=listing, on_call_tool=call)
+    sdk = Server("books-hub", version="0.1.0", on_list_tools=listing, on_call_tool=call)
     return sdk.streamable_http_app(
         stateless_http=True,
         json_response=True,

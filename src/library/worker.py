@@ -4,13 +4,14 @@ import random
 import threading
 import time
 
+from src.mcp.auth import check_job
 from src.providers import ProviderError
 
 from .cwa import CWAError
 from .edition import prepare_edition, reading_fingerprint
 from .ingest import InvalidBook, digest, store, validate
 from .kindle import check_attachment, normalized, payload_id, useful_title
-from .ledger import Problem, job, now, require, transition
+from .ledger import Problem, job, mcp_actor, now, require, transition
 from .mail import attachment_title
 from .service import claim, device, matches
 from .verification import challenge
@@ -65,6 +66,8 @@ class Worker:
             transition(db, j, state, error, delay)
 
     def tick(self, lane="all"):
+        if lane != "effects":
+            self.lib.transfers.expire()
         with self.ledger.tx() as db:
             db.execute(
                 "UPDATE jobs SET state='cancelled',error='expired' WHERE state IN ('approval','awaiting_upload') AND created<=?",
@@ -72,8 +75,10 @@ class Worker:
             )
             row = db.execute(
                 """SELECT owner,id FROM jobs WHERE state IN ('queued','processing')
-               AND due<=? AND (?='all' OR ?=CASE WHEN kind='import'
-                AND json_extract(data,'$.result_id') IS NOT NULL AND json_extract(data,'$.staged') IS NULL
+               AND due<=? AND (?='all' OR ?=CASE WHEN
+                (kind='import' AND json_extract(data,'$.result_id') IS NOT NULL
+                 OR kind IN ('import','cover') AND json_extract(data,'$.transfer.mode')='reference')
+                AND json_extract(data,'$.staged') IS NULL
                 THEN 'download' ELSE 'effects' END) ORDER BY due,created,rowid LIMIT 1""",
                 (now(), lane, lane),
             ).fetchone()
@@ -84,11 +89,36 @@ class Worker:
             folder = (
                 j["kind"] == "import" and "result_id" in j["data"] and "staged" not in j["data"]
             )
-            transition(db, j, "downloading" if folder else "processing")
+            reference = (
+                j["kind"] in ("import", "cover")
+                and j["data"].get("transfer", {}).get("mode") == "reference"
+                and "staged" not in j["data"]
+            )
+            url = self.lib.transfers.pending.pop(j["id"], None) if reference else None
+            transition(db, j, "downloading" if folder or reference else "processing")
         owner = j["owner"]
+        actor = j["data"].get("mcp_credential")
+        context = mcp_actor.set(actor)
         try:
             require(owner in self.lib.clients, "identity_disabled")
-            if folder:
+            if actor:
+                grant = self.lib.grants.get(actor["id"])
+                require(
+                    grant and grant.actor == actor and grant.owner == owner, "credential_revoked"
+                )
+                check_job(self.lib, grant, j, effect=True)
+            if reference:
+                if j["kind"] == "import":
+                    self.lib.require_upload(owner, j["data"]["library_id"])
+                else:
+                    book = self.lib.clients[owner].get_book(j["data"]["book_id"])
+                    self.lib.require_private_book(owner, book)
+                filename, data = self.lib.transfers.fetch(url, j["data"]["transfer"])
+                if j["kind"] == "cover":
+                    self.stage_cover(j, data)
+                else:
+                    self.lib.receive(owner, j["id"], filename, data, agent=True)
+            elif folder:
                 self.check_provider(j)
                 filename, data = self.lib.catalog(owner).acquire(j["data"]["result_id"])
                 self.check_provider(j)
@@ -97,6 +127,8 @@ class Worker:
                 self.ingest(j)
             elif j["kind"] == "send":
                 self.deliver(j)
+            elif j["kind"] == "convert":
+                self.convert(j)
             else:
                 self.mutate(j)
         except Exception as exc:
@@ -120,7 +152,12 @@ class Worker:
                         ambiguous = False
                     if not expected:
                         logging.error("job_failure id=%s type=%s", j["id"], type(exc).__name__)
-                    if (
+                    if reference and error in {
+                        "attachment_refresh_required",
+                        "attachment_unavailable",
+                    }:
+                        transition(db, current, "awaiting_file", error)
+                    elif (
                         current["state"] == "processing"
                         and "remote" in current["data"]
                         and now() - current["created"] < 86400
@@ -130,6 +167,8 @@ class Worker:
                         transition(db, current, "processing", error, delay=30)
                     else:
                         transition(db, current, "uncertain" if ambiguous else "failed", error)
+        finally:
+            mcp_actor.reset(context)
         return True
 
     def check_provider(self, j):
@@ -186,7 +225,7 @@ class Worker:
         if "EPUB" not in book["formats"]:
             return self.finish(j, "review", "conversion_required")
         d["conversion_seconds"] = max(0, now() - d.get("submitted_at", j["created"]))
-        if "edition" in d:
+        if "edition" in d or "transfer" in d:
             try:
                 original = client.download(book["id"], "EPUB", self.lib.limit)
                 content, output = prepare_edition(original, {}, self.lib.limit)
@@ -197,11 +236,19 @@ class Worker:
                     )
                 else:
                     # For a conversion bind to the upload ticket and recheck the selected edition.
-                    edition = d["edition"]
-                    mismatch = normalized(output["title"]) != normalized(edition["title"]) or any(
+                    edition = d.get("edition", {})
+                    mismatch = (
+                        bool(edition.get("title"))
+                        and normalized(output["title"]) != normalized(edition["title"])
+                    ) or any(
                         edition.get(k) and output[k] and output[k] != edition[k]
                         for k in ("language", "isbn")
                     )
+                    if d["format"] == "pdf":
+                        try:
+                            reading_fingerprint(content)
+                        except InvalidBook:
+                            return self.finish(j, "review", "no_readable_text")
                     d["quality"] = output
                 if content != original or mismatch:
                     return self.finish(j, "review", "edition_mismatch")
@@ -265,6 +312,16 @@ class Worker:
                 require(rule and matches(rule, d["source"], book), "rule_disabled")
             # An account normally needs just one archived copy, even with overlapping rules.
             token = f"{target['account']}/{checksum}"
+            if d["reason"] and "mcp_credential" in d:
+                require(
+                    not db.execute(
+                        """SELECT 1 FROM jobs WHERE owner=? AND kind='send' AND id!=?
+                    AND state='uncertain' AND json_extract(data,'$.account')=?
+                    AND json_extract(data,'$.book_id')=?""",
+                        (owner, j["id"], target["account"], d["book_id"]),
+                    ).fetchone(),
+                    "delivery_unresolved",
+                )
             if not d["reason"] and not d["test"]:
                 if not claim(db, j, "delivery", token):
                     return
@@ -296,11 +353,16 @@ class Worker:
                 book["last_modified"] == d["version"] and book["title"] == d["title"],
                 "version_changed",
             )
-            if j["kind"] in ("delete", "metadata"):
-                own = {
-                    x["id"] for x in client.libraries() if x["kind"] == "own" and x["is_private"]
-                }
-                require(book["library_ids"] and set(book["library_ids"]) <= own, "private_only")
+            if j["kind"] in ("delete", "metadata", "remove_format", "cover"):
+                self.lib.require_private_book(owner, book)
+            if j["kind"] == "remove_format":
+                require(
+                    d["format"] in book["formats"] and len(book["formats"]) > 1,
+                    "format_unavailable",
+                )
+        if j["kind"] == "cover":
+            cover = (self.ledger.root / "versions" / f"{d['staged']}.png").read_bytes()
+            require(digest(cover) == d["staged"], "storage_integrity")
         self.finish(j, "mutating")
         if j["kind"] == "request":
             result = self.lib.catalog(owner).request(d["result_id"])
@@ -309,6 +371,79 @@ class Worker:
             client.delete_book(d["book_id"])
         elif j["kind"] == "metadata":
             client.update_metadata(d["book_id"], d["changes"])
+        elif j["kind"] == "remove_format":
+            client.remove_format(d["book_id"], d["format"])
+        elif j["kind"] == "cover":
+            client.update_cover(d["book_id"], cover)
         else:
-            client.manage_shelves(d["action"], d.get("shelf_id"), d.get("book_id"), d.get("name"))
+            shelf = client.manage_shelves(
+                d["action"], d.get("shelf_id"), d.get("book_id"), d.get("name")
+            )
+            if shelf:
+                d["shelf_id"] = shelf.get("id") or shelf["shelf_id"]
+        self.finish(j, "ready")
+
+    def stage_cover(self, j, data):
+        require(
+            data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            and data.endswith(b"IEND\xaeB\x60\x82")
+            and b"IDAT" in data,
+            "invalid_cover",
+        )
+        width, height = (int.from_bytes(data[i : i + 4], "big") for i in (16, 20))
+        require(
+            16 <= width <= 4096 and 16 <= height <= 4096 and width * height <= 12_000_000,
+            "invalid_cover",
+        )
+        store(self.ledger.root, "versions", data, "png")
+        checksum = digest(data)
+        with self.ledger.tx() as db:
+            current = job(db, j["owner"], j["id"])
+            require(current["state"] == "downloading", "ticket_invalid")
+            current["data"].update(staged=checksum, sha256=checksum, format="png")
+            transition(db, current, "queued")
+
+    def convert(self, j):
+        owner, d = j["owner"], j["data"]
+        client = self.lib.clients[owner]
+        book = client.get_book(d["book_id"])
+        self.lib.require_private_book(owner, book)
+        if "remote" not in d:
+            require(
+                book["last_modified"] == d["version"] and book["title"] == d["title"],
+                "version_changed",
+            )
+            require(
+                d["source_format"] in book["formats"] and "EPUB" not in book["formats"],
+                "format_unavailable",
+            )
+            with self.ledger.tx() as db:
+                marker = f"{d['book_id']}/{d['source_format']}/{d['version']}"
+                if not claim(db, j, "conversion", marker):
+                    return
+                transition(db, j, "submitting")
+            d["remote"] = client.convert(d["book_id"], d["source_format"])
+            return self.finish(j, "processing", delay=3)
+        state, progress = client.conversion_status(d["remote"])
+        if progress is not None:
+            d["progress"] = progress
+        if state == "pending" and now() - j["created"] < 7200:
+            return self.finish(j, "processing", delay=5)
+        if state == "failed":
+            return self.finish(j, "failed", "conversion_failed")
+        if state != "done" or "EPUB" not in book["formats"]:
+            return self.finish(j, "review", "conversion_unconfirmed")
+        try:
+            raw = client.download(d["book_id"], "EPUB", self.lib.limit)
+            cleaned, d["quality"] = prepare_edition(raw, {}, self.lib.limit)
+            require(cleaned == raw and d["quality"]["toc"], "check_toc")
+            if d["source_format"] == "PDF":
+                try:
+                    reading_fingerprint(raw)
+                except InvalidBook:
+                    return self.finish(j, "review", "no_readable_text")
+            check_attachment(raw, book)
+        except (InvalidBook, Problem) as exc:
+            return self.finish(j, "review", exc.code)
+        d.update(format="epub", sha256=digest(raw), progress=100)
         self.finish(j, "ready")

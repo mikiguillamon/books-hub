@@ -17,7 +17,15 @@ async def probe(host):
     reader = json.loads(os.environ["LIBRARY_USERS"])[0]
     url = f"http://{host}:8080"
     with httpx.Client(base_url=url, trust_env=False, timeout=5) as client:
-        for path in ("/control", "/metrics", "/mcp/", "/mcp?key=invalid", "/"):
+        for path in (
+            "/control",
+            "/metrics",
+            "/mcp/",
+            "/mcp?key=invalid",
+            "/transfers/0123456789abcdef0123456789abcdef",
+            "/files/1/epub",
+            "/",
+        ):
             assert client.get(path).status_code == 404
         assert client.get("/health").status_code == 403
         assert client.post("/mcp").status_code == 401

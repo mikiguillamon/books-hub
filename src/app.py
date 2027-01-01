@@ -17,7 +17,14 @@ from jinja2 import Environment, FileSystemLoader
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.requests import ClientDisconnect
+from starlette.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from starlette.routing import Route
 
 from .library.catalog_session import CatalogSession
@@ -25,7 +32,9 @@ from .library.cwa import CWA, CWAError
 from .library.ledger import Ledger, Problem, job, now, require, uid
 from .library.mail import Mailer
 from .library.service import Library
+from .library.transfers import CHUNK_LIMIT
 from .library.worker import Worker
+from .mcp.auth import READ, Credential, legacy_grant
 from .mcp.tools import application
 from .providers import Catalog, ProviderError
 from .providers import panel as discovery
@@ -44,11 +53,12 @@ class Identity(BaseModel):
     providers: bool = False
     provider_admin: bool = False
     shared_delivery: list[int] = Field(default_factory=list, max_length=100)
+    mcp_credentials: list[Credential] = Field(default_factory=list, max_length=32)
 
 
 class Guard:
-    def __init__(self, app, keys, limit):
-        self.app, self.keys, self.limit = app, keys, limit
+    def __init__(self, app, mcp_keys, limit):
+        self.app, self.mcp_keys, self.limit = app, mcp_keys, limit
         self.windows = defaultdict(deque)
 
     async def __call__(self, scope, receive, send):
@@ -68,15 +78,17 @@ class Guard:
             if len(queue) >= 120:
                 return await deny(429)
             queue.append(time.monotonic())
-        if path.startswith("/mcp"):
+        if path == "/mcp" or path.startswith(("/transfers/", "/files/")):
             auth = headers.get("authorization", "")
             if not auth.startswith("Bearer ") or len(headers.getlist("authorization")) != 1:
                 return await deny(401)
-            identity = self.keys.get(auth[7:])
-            if not identity or identity[1] == "panel":
+            identity = self.mcp_keys.get(auth[7:])
+            if not identity:
                 return await deny(401)
             # The private relay overwrites this flag. It can only narrow access.
-            if headers.get("x-library-read-only") and identity[1] != "read":
+            if headers.get("x-library-read-only") and (
+                path != "/mcp" or not identity.permissions <= READ
+            ):
                 return await deny(403)
             scope["library_identity"] = identity
         elif path not in ("/health", "/metrics", "/control"):
@@ -133,7 +145,8 @@ class Panel:
             jobs = [
                 dict(r, data=json.loads(r["data"]))
                 for r in db.execute(
-                    "SELECT * FROM jobs WHERE owner=? ORDER BY created DESC,rowid DESC LIMIT 50 OFFSET ?",
+                    """SELECT * FROM jobs WHERE owner=? AND kind!='job_action'
+                    ORDER BY created DESC,rowid DESC LIMIT 50 OFFSET ?""",
                     (owner, (page - 1) * 50),
                 )
             ]
@@ -442,6 +455,8 @@ def uid_safe(value):
 def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cwa_session"):
     names = {}
     keys = {}
+    mcp_keys = {}
+    grants = {}
     for user in users:
         require(
             user.cwa_id not in names
@@ -455,6 +470,19 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
             if token:
                 require(token not in keys, "duplicate_key")
                 keys[token] = (user.cwa_id, scope)
+                if scope != "panel":
+                    grant = legacy_grant(user.cwa_id, scope)
+                    mcp_keys[token] = grants[grant.id] = grant
+        for credential in user.mcp_credentials:
+            grant = credential.grant(user.cwa_id)
+            require(credential.token not in mcp_keys and grant.id not in grants, "duplicate_key")
+            mcp_keys[credential.token] = grants[grant.id] = grant
+    require(
+        not any(scope == "panel" and token in mcp_keys for token, (_, scope) in keys.items()),
+        "duplicate_key",
+    )
+    require(len(mcp_keys) == len(grants), "duplicate_key")
+    lib.grants = grants
     require(names, "no_users")
     with lib.ledger.tx() as db:
         for ident, name in names.items():
@@ -468,6 +496,7 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
     catalog = CatalogSession(books_origin, cwa_cookie, names) if books_origin else None
     panel = Panel(lib, keys, names, catalog)
     panel.admins = {u.cwa_id for u in users if u.provider_admin and u.providers}
+    lib.provider_admins = panel.admins
     if catalog:
         require(catalog.host != panel.origin.netloc, "duplicate_panel_host")
         # Library generates upload links. Panel retains its private origin.
@@ -497,10 +526,108 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
             dict(lib.ledger.metrics(), providers=lib.manager.metrics(), **lib.ledger.activity())
         )
 
+    uploads = asyncio.Semaphore(2)
+    downloads = asyncio.Semaphore(2)
+
+    def private_file_request(request):
+        return (
+            not request.url.query
+            and len(request.headers.getlist("host")) == 1
+            and request.headers["host"] in hosts
+            and "origin" not in request.headers
+            and "cookie" not in request.headers
+        )
+
+    async def transfer(request):
+        ident = uid_safe(request.path_params["id"])
+        if not ident or not private_file_request(request):
+            return JSONResponse({"error": "transfer_denied"}, 403)
+        grant = request.scope["library_identity"]
+        response_headers = {"Cache-Control": "no-store"}
+        try:
+            j = await run_in_threadpool(lib.transfers.binary_job, grant, ident)
+            if request.method == "GET" or j["state"] != "awaiting_file":
+                result = await run_in_threadpool(lib.transfers.binary, grant, ident)
+            else:
+                lengths = request.headers.getlist("content-length")
+                offsets = request.headers.getlist("upload-offset")
+                require(
+                    len(lengths) == 1
+                    and len(offsets) == 1
+                    and all(
+                        x.isascii() and x.isdecimal() and len(x) <= 8 for x in [*lengths, *offsets]
+                    ),
+                    "invalid_input",
+                )
+                length, offset = int(lengths[0]), int(offsets[0])
+                require(
+                    request.headers.get("content-type") == "application/octet-stream"
+                    and request.headers.get("content-encoding", "identity") == "identity"
+                    and not request.headers.get("transfer-encoding")
+                    and length <= CHUNK_LIMIT
+                    and offset + length <= j["data"]["transfer"]["size"],
+                    "file_size",
+                )
+                async with uploads, asyncio.timeout(30):
+                    body = bytearray()
+                    async for part in request.stream():
+                        require(len(body) + len(part) <= length, "file_size")
+                        body.extend(part)
+                    require(length == len(body), "file_size")
+                    result = await run_in_threadpool(
+                        lib.transfers.binary, grant, ident, offset, body
+                    )
+            return JSONResponse(result, headers=response_headers)
+        except Problem as exc:
+            status = {"not_found": 404, "denied": 403, "upload_offset": 409}.get(exc.code, 400)
+            return JSONResponse({"error": exc.code}, status, headers=response_headers)
+        except TimeoutError, OSError, ClientDisconnect:
+            return JSONResponse({"error": "upload_interrupted"}, 503, headers=response_headers)
+
+    async def download(request):
+        grant = request.scope["library_identity"]
+        response_headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        fmt = request.path_params["format"]
+        book_id = request.path_params["id"]
+        if not private_file_request(request) or "library:download" not in grant.permissions:
+            return JSONResponse({"error": "download_denied"}, 403, headers=response_headers)
+        if fmt not in ("epub", "pdf") or not 0 < book_id < 2**31:
+            return JSONResponse({"error": "not_found"}, 404, headers=response_headers)
+
+        def contents():
+            client = lib.clients[grant.owner]
+            book = client.get_book(book_id)
+            grant.book(book)
+            require(fmt.upper() in book["formats"], "not_found")
+            return client.download(book_id, fmt, lib.limit)
+
+        try:
+            async with downloads:
+                body = await run_in_threadpool(contents)
+            return Response(
+                body,
+                media_type="application/epub+zip" if fmt == "epub" else "application/pdf",
+                headers=dict(
+                    response_headers,
+                    **{
+                        "Content-Disposition": f'attachment; filename="book-{book_id}.{fmt}"',
+                    },
+                ),
+            )
+        except (Problem, CWAError) as exc:
+            status = (
+                403
+                if exc.code in ("denied", "cwa_forbidden", "cwa_auth")
+                else (404 if exc.code in ("not_found", "cwa_not_found") else 502)
+            )
+            return JSONResponse({"error": exc.code}, status, headers=response_headers)
+
     routes = [
         Route("/control", panel.handle, methods=["GET", "POST"]),
         Route("/health", health),
         Route("/metrics", metrics),
+        Route("/transfers/{id}", transfer, methods=["GET", "PATCH"]),
+        Route("/files/{id:int}/{format}", download, methods=["GET"]),
     ]
     app = application(lib, hosts, routes)
     sdk_lifespan = app.router.lifespan_context
@@ -522,7 +649,7 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
                     lib.ledger.close()
 
     app.router.lifespan_context = lifecycle
-    return Guard(app, keys, lib.limit)
+    return Guard(app, mcp_keys, lib.limit)
 
 
 def create_app():
@@ -560,6 +687,7 @@ def create_app():
         limit,
         provider_key=os.getenv("PROVIDER_KEY", ""),
         contact=os.getenv("PROVIDER_CONTACT", ""),
+        attachment_hosts=tuple(filter(None, os.getenv("MCP_ATTACHMENT_HOSTS", "").split(","))),
     )
     lib.manager.registry.gutenberg_epub = os.getenv("GUTENBERG_EPUB") == "true"
     return build(

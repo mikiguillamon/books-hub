@@ -2,9 +2,11 @@
 
 Catálogo privado en Calibre-Web Automated, solicitudes en Shelfmark y un servicio de integración para importar, aprobar y enviar libros a Kindle. El catálogo sigue siendo utilizable si un proveedor externo deja de responder.
 
-**Estado** · Probado en Linux ARM64 con datos sintéticos. Consulta los [resultados y límites](docs/acceptance.md), el [análisis de vulnerabilidades](docs/risk.md) y el [despliegue automático con Coolify](docs/infra.md). El catálogo admite HTTPS y permite [añadir libros y gestionar Kindle con la sesión de lector](docs/kindle-onboarding.md). El MCP de lectura admite un dominio HTTPS separado con autenticación individual. Shelfmark permanece interno.
+**Estado** · Probado en Linux ARM64 con datos sintéticos. El bridge incorpora [Books Hub MCP](docs/mcp.md) con permisos por credencial, importación por referencia y subida binaria privada. La transferencia de un adjunto real de ChatGPT a través de Intelligence Layer sigue pendiente de aceptación. Consulta los [resultados y límites](docs/acceptance.md), el [análisis de vulnerabilidades](docs/risk.md) y el [despliegue con Coolify](docs/infra.md).
 
 ## Añadir un libro
+
+Con un cliente habilitado para la [API MCP privada](docs/mcp.md#adjuntos-de-chatgpt), puedes importar un archivo por referencia autorizada o por transferencia binaria. El trabajo indica cuándo aparece el libro en la biblioteca, si requiere revisión y qué entregas han quedado en cola.
 
 Con el [acceso integrado](docs/infra.md#una-sola-sesión-de-lector), inicia sesión en la biblioteca, entra en **Añadir libros y Kindle**, elige los archivos y pulsa **Añadir a mi biblioteca**. Cuando aparezca **En biblioteca** puedes abrir el libro directamente. El envío automático requiere una regla activa y un dispositivo verificado.
 

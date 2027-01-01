@@ -38,6 +38,11 @@ DETAIL = {
     "formats": [{"format": "EPUB", "download_url": "https://not-used.invalid/"}],
     "languages": [{"id": "spa", "name": "Spanish"}],
     "identifiers": [{"type": "ISBN", "val": "synthetic"}],
+    "publishers": [{"id": 8, "name": "Synthetic Press"}],
+    "series": {"id": 7, "name": "Example Series"},
+    "series_index": 1.0,
+    "pubdate": "2026-01-01",
+    "description_html": "<p>Synthetic description</p>",
     "in_libraries": [OWN],
     "tags": [{"name": "Demo"}],
     "shelf_ids": [5],
@@ -124,6 +129,11 @@ def test_catalog_search_and_download_respect_real_cwa_identity(pair):
         "shelf_ids": [5],
         "languages": ["spa"],
         "language": "spa",
+        "publishers": ["Synthetic Press"],
+        "series": "Example Series",
+        "series_index": 1.0,
+        "pubdate": "2026-01-01",
+        "description_html": "<p>Synthetic description</p>",
     }
     assert cwa.download(17, "epub", 80) == b"PK\x03\x04demo"
     assert server.logins == 1
@@ -253,6 +263,13 @@ def test_update_and_delete_recheck_roles_and_limit_fields(pair):
     assert not server.calls
     server.me = {**ME, "role": {**ME["role"], "edit": True, "delete_books": True}}
     server.routes = {
+        ("GET", "/books/17"): {
+            **DETAIL,
+            "identifiers": [
+                {"type": "ISBN", "val": "previous"},
+                {"type": "doi", "val": "10.0000/demo"},
+            ],
+        },
         ("PATCH", "/books/17"): {**DETAIL, "title": "Updated"},
         ("DELETE", "/books/17"): httpx.Response(204),
         ("GET", "/duplicates"): {
@@ -263,5 +280,47 @@ def test_update_and_delete_recheck_roles_and_limit_fields(pair):
         },
     }
     assert cwa.update_metadata(17, {"title": "Updated"})["title"] == "Updated"
+    cwa.update_metadata(17, {"isbn": "978-1-4028-9462-6", "description": "Notes <review>"})
+    assert json.loads(server.calls[-1].content) == {
+        "identifiers": {"doi": "10.0000/demo", "isbn": "9781402894626"},
+        "description": "Notes &lt;review&gt;",
+    }
     assert "private" not in repr(cwa.find_duplicates())
     assert cwa.delete_book(17) == {"deleted": True, "book_id": 17}
+
+
+def test_convert_cover_and_remove_format_upstream_contract(pair):
+    cwa, server = pair
+    with pytest.raises(CWAError, match="cwa_forbidden"):
+        cwa.convert(17, "PDF")
+    server.me = {**ME, "role": {**ME["role"], "edit": True, "delete_books": True}}
+    server.routes = {
+        ("POST", "/books/17/convert"): httpx.Response(
+            202,
+            json={
+                "queued": True,
+                "task_id": "test-task",
+                "book_id": 17,
+            },
+        ),
+        ("GET", "/tasks"): {
+            "items": [
+                {
+                    "task_id": "test-task",
+                    "stat": 2,
+                    "progress": "72 %",
+                    "status": "En curso",
+                    "error": "private path",
+                }
+            ]
+        },
+        ("POST", "/books/17/cover"): {**DETAIL, "cover_url": "/cover/17/md"},
+        ("DELETE", "/books/17/formats/PDF"): httpx.Response(204),
+    }
+    assert cwa.convert(17, "PDF") == "test-task"
+    assert json.loads(server.calls[-1].content) == {"from": "PDF", "to": "EPUB"}
+    assert cwa.conversion_status("test-task") == ("pending", 72)
+    assert cwa.conversion_status("missing") == ("unknown", None)
+    assert cwa.update_cover(17, b"synthetic-image")["id"] == 17
+    assert b'name="cover"; filename="cover.png"' in server.calls[-1].content
+    assert cwa.remove_format(17, "PDF") == {}

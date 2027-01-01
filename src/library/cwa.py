@@ -6,10 +6,13 @@ Policy and approval decisions belong to the caller. CWA enforces its own ACLs to
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from html import escape
 from pathlib import Path
 from threading import RLock
 
 import httpx
+
+from src.providers.normalize import isbn13
 
 _API = "/api/v1"
 _UPLOAD_STATES = {
@@ -23,7 +26,18 @@ _UPLOAD_STATES = {
     "denied",
     "removed",
 }
-_FIELDS = {"title", "authors", "tags", "languages", "publisher", "pubdate"}
+_FIELDS = {
+    "title",
+    "authors",
+    "tags",
+    "languages",
+    "publisher",
+    "pubdate",
+    "isbn",
+    "series",
+    "series_index",
+    "description",
+}
 
 
 class CWAError(RuntimeError):
@@ -63,6 +77,11 @@ def _book(row: dict, *, detail: bool = False) -> dict:
             shelf_ids=row["shelf_ids"],
             tags=[tag["name"] for tag in row["tags"]],
             isbn=next((i["val"] for i in row["identifiers"] if i["type"].lower() == "isbn"), ""),
+            publishers=[p["name"] for p in row.get("publishers", ())],
+            pubdate=row.get("pubdate"),
+            series=(row.get("series") or {}).get("name"),
+            series_index=row.get("series_index"),
+            description_html=(row.get("description_html") or "")[:4000],
         )
     return book
 
@@ -320,10 +339,18 @@ class CWA:
             if action == "create" and name and name.strip():
                 row = self._json("POST", "/shelves", json={"name": name, "is_public": False})
                 return {k: row[k] for k in ("id", "name", "count")}
-            if action not in {"add", "remove"} or not shelf_id or not book_id:
+            if not shelf_id:
                 raise CWAError("invalid_shelf_action", 400)
             if _positive(shelf_id) not in {s["id"] for s in self._private_shelves()}:
                 raise CWAError("cwa_forbidden", 403)
+            if action == "rename" and name and name.strip():
+                row = self._json("PATCH", f"/shelves/{shelf_id}", json={"name": name})
+                return {k: row[k] for k in ("id", "name", "count")}
+            if action == "delete":
+                self._json("DELETE", f"/shelves/{shelf_id}")
+                return {"shelf_id": shelf_id, "status": "deleted"}
+            if action not in {"add", "remove"} or not book_id:
+                raise CWAError("invalid_shelf_action", 400)
             path = f"/shelves/{shelf_id}/books"
             if action == "add":
                 data = self._json("POST", path, json={"book_ids": [_positive(book_id)]})
@@ -341,8 +368,79 @@ class CWA:
         with self._session() as me:
             if not (me["role"]["edit"] or me["role"]["admin"]):
                 raise CWAError("cwa_forbidden", 403)
-            data = self._json("PATCH", f"/books/{_positive(book_id)}", json=changes)
+            path = f"/books/{_positive(book_id)}"
+            changes = dict(changes)
+            if "isbn" in changes:
+                identifier = isbn13(changes.pop("isbn"))
+                if not identifier:
+                    raise CWAError("invalid_isbn", 400)
+                current = self._json("GET", path)["identifiers"]
+                changes["identifiers"] = {
+                    row["type"]: row["val"] for row in current if row["type"].lower() != "isbn"
+                } | {"isbn": identifier}
+            if "description" in changes:
+                changes["description"] = escape(changes["description"])
+            data = self._json("PATCH", path, json=changes)
             return _book(data, detail=True)
+
+    def update_cover(self, book_id: int, cover: bytes) -> dict:
+        with self._session() as me:
+            if not me["role"]["edit"]:
+                raise CWAError("cwa_forbidden", 403)
+            data = self._json(
+                "POST",
+                f"/books/{_positive(book_id)}/cover",
+                files={"cover": ("cover.png", cover, "image/png")},
+            )
+            cover_url = data.get("cover_url")
+            if not isinstance(cover_url, str) or not cover_url:
+                raise CWAError("cwa_cover_unconfirmed")
+            return _book(data, detail=True)
+
+    def convert(self, book_id: int, source: str) -> str:
+        if source not in {"PDF", "DOCX", "MOBI", "FB2", "CBZ"}:
+            raise CWAError("invalid_format", 400)
+        with self._session() as me:
+            if not (me["role"]["edit"] or me["role"]["admin"]):
+                raise CWAError("cwa_forbidden", 403)
+            self._require_single_sender()
+            result = self._json(
+                "POST", f"/books/{_positive(book_id)}/convert", json={"from": source, "to": "EPUB"}
+            )
+            task_id = result.get("task_id")
+            if result.get("queued") is not True or not isinstance(task_id, str) or not task_id:
+                raise CWAError("cwa_conversion_unconfirmed")
+            return task_id
+
+    def conversion_status(self, task_id: str) -> tuple[str, int | None]:
+        # CWA localizes status text. v5.0.0 also returns a numeric code.
+        with self._session():
+            for row in self._json("GET", "/tasks")["items"]:
+                if row["task_id"] == task_id:
+                    state = {
+                        0: "pending",
+                        1: "failed",
+                        2: "pending",
+                        3: "done",
+                        4: "unknown",
+                        5: "failed",
+                    }.get(row["stat"], "unknown")
+                    token = str(row.get("progress", "")).split(" ", 1)[0]
+                    progress = (
+                        int(token)
+                        if token.isascii() and token.isdecimal() and len(token) <= 3
+                        else None
+                    )
+                    return state, progress if progress is None or progress <= 100 else None
+        return "unknown", None
+
+    def remove_format(self, book_id: int, fmt: str):
+        if fmt not in {"EPUB", "PDF", "DOCX", "MOBI", "FB2", "CBZ"}:
+            raise CWAError("invalid_format", 400)
+        with self._session() as me:
+            if not (me["role"]["delete_books"] or me["role"]["admin"]):
+                raise CWAError("cwa_forbidden", 403)
+            return self._json("DELETE", f"/books/{_positive(book_id)}/formats/{fmt}")
 
     def delete_book(self, book_id: int) -> dict:
         """Irreversible for all readers. Caller must first verify human approval."""

@@ -8,8 +8,9 @@ flowchart LR
   N -. /control con sesión CWA .-> B
   C --> D[(Catálogo, config, ingest y originales CWA)]
   P[Panel privado /control] --> B[bridge :8000]
-  G[Grupo personal Intelligence Layer] -. Bearer privado .-> M[/mcp/]
+  G[Conector privado en Intelligence Layer] -. Bearer y referencia .-> M[/mcp/]
   M --> B
+  I[Cliente HTTP autorizado] -. Transferencia binaria .-> B
   B -->|Sesión y CSRF del lector| C
   B -. Búsqueda y lectura HTTPS .-> F[Catálogos y archivos autorizados]
   B --> L[(Ledger, originales, versiones, cuarentena)]
@@ -32,7 +33,8 @@ Las líneas discontinuas describen conexiones pendientes o acciones humanas. Las
 | Duplicados y ediciones | Hash local y candidatos de CWA | Dedupe por lector y biblioteca, separado de los permisos. Revisar ISBN, título, autor, edición e idioma antes de fusionar en la interfaz. |
 | Cuentas, dispositivos y reglas | CWA admite direcciones y autoenvío básico | Panel independiente, verificación de posesión, filtro por usuario, biblioteca, origen, idioma y estante. Un único emisor, con estados y reintentos. |
 | Solicitudes y catálogo externo | [Shelfmark Lite 1.9.1](providers.md) | Solicitud revisada en Shelfmark, clave de servicio privada. Adaptador de carpeta para material previamente aprobado. No hay indexadores activos. |
-| Gestión conversacional | [SDK MCP 2.4.1](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1) | Trece herramientas tipadas, con permisos por credencial y aprobación en el panel para cambios sensibles. |
+| Gestión conversacional | [SDK MCP 2.4.1](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1) | Un catálogo tipado en `/mcp` con credenciales individuales, compartidas y de servicio, y aprobación en el panel para borrados. |
+| Transferencia de archivos | [Contrato de adjuntos y API binaria](mcp.md) | Referencias temporales HTTPS o fragmentos binarios, con el mismo ledger y admisión. La prueba de ChatGPT mediante el gateway sigue pendiente. |
 | Operación | Coolify y Sentinel, Docker, restic, GitHub Actions | Healthchecks, alertas, copias coordinadas, restauración offline, análisis y promoción protegida. |
 
 ## Imágenes base fijadas por digest
@@ -59,7 +61,7 @@ Las cuatro imágenes finales se construyen localmente. Los Dockerfile aplican m�
 | `shelfmark-config` | shelfmark /config | Usuarios, solicitudes y ajustes propios |
 | `providers/pending` | shelfmark /books | Pendientes de revisión |
 | `providers/approved` | bridge /approved | Solo lectura para el servicio |
-| `state` | bridge /state | library.db, staging, originals, quarantine, versions |
+| `state` | bridge /state | library.db, staging, originals, quarantine, versions y fragmentos temporales en transfers |
 
 La [federación](federation.md) añade un grupo acotado de consultas y dos hilos de lectura para descargas y deseos. El [ADR 0003](adr/0003-federation.md) define los permisos y el modelo operativo. Un proceso de Uvicorn, un trabajador de efectos y un bloqueo de archivo local evitan dos emisores simultáneos. El mutex serializa transacciones cortas. Las llamadas de red se hacen fuera de las transacciones. El estado `submitting`, `mutating` o `sending` se confirma antes del efecto remoto. Un cierre inesperado deja estos trabajos en `uncertain`. Una conversión con identificador conocido se vuelve a consultar. Nunca se reenvía el archivo si el historial de CWA se ha perdido.
 

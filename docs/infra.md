@@ -58,6 +58,8 @@ Coolify resuelve los archivos incluidos antes del despliegue. Mantener el tipo `
 
 ## Despliegue automático tras CI
 
+La migración del [MCP de Books Hub](mcp.md) se valida primero en staging. Mantén la ruta externa de lectura y usa una conexión autenticada privada para la ficha general. Para adjuntos, configura `MCP_ATTACHMENT_HOSTS` exclusivamente en el bridge y tras verificar el origen real del cliente. Comprueba en Coolify la imagen anterior, los mismos montajes, el respaldo y la conectividad entre el gateway y el bridge. Ejecuta las pruebas de grupo y credencial y comprueba las dos variantes del relay externo con el túnel de staging. La prueba final requiere un PDF o EPUB sintético adjunto en ChatGPT y el buzón de prueba o un destino físico autorizado. Retira la ficha anterior solo después de comprobar el recorrido real.
+
 El flujo [Library](../.github/workflows/ci.yml) valida cada PR y push a `main`, además de una ejecución manual y otra semanal. Los PR, el cron y las ejecuciones manuales no promueven cambios. La única tarea con permiso de escritura avanza una rama de despliegue hasta el SHA verificado y comprueba el resultado. No admite retrocesos forzados. No necesita tokens de Coolify en GitHub.
 
 1. Proteger `main`, exigir `verify` y restringir cambios en `.github/workflows`, `scripts/promote.sh` y las ramas de despliegue. Crear los entornos GitHub `staging` y `production`, permitiendo ejecuciones solo desde `main`. Para despliegue desatendido configurar los controles en la revisión de la rama principal.

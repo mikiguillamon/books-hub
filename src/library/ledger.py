@@ -5,8 +5,11 @@ import json
 import sqlite3
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from threading import RLock
 from uuid import uuid4
+
+mcp_actor = ContextVar("mcp_actor", default=None)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS identities(owner INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL);
@@ -108,6 +111,9 @@ def reserve(db, owner, kind, idem, params, state, data=None):
         require(signature == old["fingerprint"], "key_conflict")
         return job(db, owner, old["id"]), False
     ident = uid()
+    details = dict(data or params)
+    if actor := mcp_actor.get():
+        details["mcp_credential"] = actor
     db.execute(
         """INSERT INTO jobs(id,owner,kind,idem,fingerprint,state,data,created,changed,due)
         VALUES(?,?,?,?,?,?,?,?,?,?)""",
@@ -118,7 +124,7 @@ def reserve(db, owner, kind, idem, params, state, data=None):
             idem,
             signature,
             state,
-            json.dumps(data or params),
+            json.dumps(details),
             now(),
             now(),
             now(),
@@ -156,6 +162,17 @@ class Ledger:
                 "SELECT owner,id FROM jobs WHERE state IN ('sending','submitting','mutating')"
             ).fetchall():
                 transition(db, job(db, *row), "uncertain", "interrupted")
+            db.execute(
+                """UPDATE jobs SET state='awaiting_file',error='attachment_refresh_required'
+                WHERE state IN ('queued','downloading','receiving') AND kind IN ('import','cover')
+                  AND json_extract(data,'$.transfer.mode')='reference'
+                  AND json_extract(data,'$.staged') IS NULL"""
+            )
+            db.execute(
+                """UPDATE jobs SET state='awaiting_file',error='upload_interrupted'
+                WHERE state='receiving' AND kind='import'
+                  AND json_extract(data,'$.transfer.mode')='binary'"""
+            )
             db.execute(
                 "UPDATE jobs SET state='queued' WHERE state IN ('downloading','receiving') AND kind='import' AND json_extract(data,'$.result_id') IS NOT NULL"
             )

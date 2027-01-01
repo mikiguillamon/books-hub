@@ -1,10 +1,14 @@
 """Cross the real CWA/MCP boundary with a private temporary ledger and an in-memory mailbox."""
 
 import io
+import random
 import re
+import secrets
+import struct
 import tempfile
 import time
 import zipfile
+import zlib
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -14,6 +18,7 @@ from starlette.testclient import TestClient
 from src.app import Identity, build
 from src.library.cwa import CWA
 from src.library.edition import prepare_edition, reading_fingerprint
+from src.library.ingest import digest
 from src.library.ledger import Ledger, uid
 from src.library.service import Library
 from src.library.worker import Worker
@@ -171,7 +176,17 @@ def federated_import(lib, worker, owner, device, form):
 
 def main():
     users, _ = preflight()
-    first = Identity.model_validate(users[0])
+    attached = {kind: secrets.token_urlsafe(32) for kind in ("individual", "shared")}
+    credentials = [
+        dict(
+            id=f"dev-{kind}",
+            kind=kind,
+            token=token,
+            permissions=["library:read", "library:import", "kindle:read", "kindle:send"],
+        )
+        for kind, token in attached.items()
+    ]
+    first = Identity.model_validate(dict(users[0], mcp_credentials=credentials))
     owner = first.cwa_id
     client = CWA(URL, first.name, first.password, expected_user_id=owner)
     mail = Mock(enabled=True, sender="test@example.invalid")
@@ -208,11 +223,11 @@ def main():
             book = client.search("Ensayo de biblioteca MCP con portada")["items"][0]
             args = dict(device_id=device, book_id=book["id"], idempotency_key=uid())
 
-            def call(tool, arguments):
+            def call(tool, arguments, key=first.write):
                 response = session.post(
                     "/mcp",
                     headers={
-                        "Authorization": "Bearer " + first.write,
+                        "Authorization": "Bearer " + key,
                         "Accept": "application/json, text/event-stream",
                         "MCP-Protocol-Version": "2025-11-25",
                     },
@@ -239,12 +254,112 @@ def main():
                 "content mismatch",
             )
             approved_import(lib, worker, owner, device, call)
+            direct_import(lib, worker, owner, device, call, session, attached)
             session.headers["Origin"] = BASE
             federated_import(lib, worker, owner, device, form)
         lib.manager.close()
         ledger.close()
         client.close()
     print("OK panel verification, MCP 2025-11-25, CWA EPUB, in-memory delivery, replay")
+
+
+def direct_import(lib, worker, owner, device, call, session, keys):
+    profile = lib.clients[owner]
+    target = next(item["id"] for item in profile.libraries() if item["kind"] == "own")
+    suffix = uid()[:10]
+    title = f"Ensayo de adjunto MCP {suffix}"
+    content = synthetic(title, suffix, cover=large_synthetic_cover())
+    require(len(content) > 4_000_000, "Multi-megabyte fixture expected")
+    lib.transfers.hosts = frozenset({"attachments.example.invalid"})
+    lib.transfers.transport = httpx.MockTransport(
+        lambda req: httpx.Response(
+            200, headers={"content-type": "application/epub+zip"}, stream=httpx.ByteStream(content)
+        )
+    )
+    args = dict(
+        library_id=target,
+        file=dict(
+            file_id="file_synthetic",
+            download_url="https://attachments.example.invalid/file",
+            file_name="test.epub",
+            mime_type="application/epub+zip",
+        ),
+        idempotency_key=uid(),
+        sha256=digest(content),
+        size=len(content),
+        delivery="device",
+        device_id=device,
+    )
+    result = call("import_file", args, keys["individual"])
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if not worker.tick():
+            time.sleep(0.5)
+        status = call("job_status", {"job_id": result["job_id"]}, keys["individual"])
+        if status["state"] == "ready":
+            break
+        require(status["state"] in ("queued", "downloading", "processing"), str(status["error"]))
+    else:
+        raise SystemExit("Direct reference import timed out")
+    [delivery] = status["delivery_ids"]
+    require(
+        worker.tick() and lib.status(owner, delivery)["state"] == "smtp_accepted",
+        "Missing selected delivery",
+    )
+    result = call(
+        "upload_begin",
+        dict(
+            library_id=target,
+            filename="test.epub",
+            mime_type="application/epub+zip",
+            size=len(content),
+            sha256=digest(content),
+            idempotency_key=uid(),
+            delivery="none",
+        ),
+        keys["shared"],
+    )
+    split = len(content) // 2
+    for offset, chunk in ((0, content[:split]), (split, content[split:])):
+        request = session.build_request(
+            "PATCH",
+            result["transfer_path"],
+            content=chunk,
+            headers={
+                "Authorization": "Bearer " + keys["shared"],
+                "Upload-Offset": str(offset),
+                "Content-Type": "application/octet-stream",
+            },
+        )
+        request.headers.pop("cookie", None)
+        response = session.send(request)
+        response.raise_for_status()
+    duplicate = response.json()
+    require(
+        duplicate["error"] == "duplicate" and duplicate["duplicate_of"] == status["job_id"],
+        "Binary transfer did not detect the same book",
+    )
+    require(
+        len(profile.search(title, library_id=target)["items"]) == 1, "Duplicate catalogue entry"
+    )
+    print("OK multi-megabyte attachment reference, real CWA, memory delivery, shared binary replay")
+
+
+def large_synthetic_cover():
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    width, height = 1250, 1250
+    random_pixels = random.Random(42)
+    scanlines = b"".join(b"\0" + random_pixels.randbytes(3 * width) for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(scanlines))
+        + chunk(b"IEND", b"")
+    )
 
 
 if __name__ == "__main__":

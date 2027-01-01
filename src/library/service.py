@@ -11,6 +11,7 @@ from .edition import prepare_edition
 from .ingest import InvalidBook, digest, store, validate
 from .kindle import normalized
 from .ledger import Problem, event, job, now, require, reserve, transition, uid
+from .transfers import Transfers
 
 
 def device(db, owner, ident, verified=True):
@@ -37,6 +38,10 @@ def public(j):
         "provider",
         "quality",
         "delivery_error",
+        "version",
+        "progress",
+        "shelf_id",
+        "rule_id",
     }
     return dict(
         job_id=j["id"],
@@ -77,11 +82,16 @@ class Library:
         provider_key="",
         contact="",
         transport=None,
+        attachment_hosts=(),
+        attachment_transport=None,
     ):
         self.manager = Manager(ledger, limit, provider_key, contact, transport)
         self.shared = {}
         self.ledger, self.clients, self.catalogs = ledger, clients, catalogs
         self.mailer, self.url, self.limit = mailer, url.rstrip("/"), limit
+        self.grants = {}
+        self.provider_admins = set()
+        self.transfers = Transfers(self, attachment_hosts, attachment_transport)
 
     def can_send(self, owner, book):
         own = {
@@ -97,6 +107,28 @@ class Library:
         cat = self.catalogs[owner]
         cat.manager, cat.owner = self.manager, owner
         return cat
+
+    def set_provider_enabled(self, owner, key, name, enabled):
+        require(owner in self.provider_admins)
+        catalog = self.catalog(owner)
+        registry = self.manager.registry
+        params = dict(provider=name, enabled=enabled)
+        with self.ledger.tx() as db:
+            j, fresh = reserve(db, owner, "provider_change", key, params, "ready")
+            if fresh:
+                configured = registry.settings(catalog._sources).get(name)
+                require(configured, "not_found")
+                cfg, revision, _ = configured
+                if cfg.enabled != enabled:
+                    registry.save(
+                        owner,
+                        cfg.model_copy(update={"enabled": enabled}),
+                        catalog._sources,
+                        previous=revision,
+                    )
+        if fresh:
+            self.manager.clear(name)
+        return public(j) | {"enabled": enabled}
 
     def default_delivery(self, owner, library):
         """Use the reader's rules or one unambiguous Amazon account, never all devices."""
@@ -186,6 +218,18 @@ class Library:
                 if not rule["active"]:
                     device(db, owner, rule["device"])
                 db.execute("UPDATE rules SET active=1-active WHERE id=?", (ident,))
+            elif action == "set_rule":
+                ident = form["id"]
+                rule = db.execute(
+                    "SELECT device FROM rules WHERE owner=? AND id=?", (owner, ident)
+                ).fetchone()
+                require(rule, "not_found")
+                if form["active"]:
+                    device(db, owner, rule["device"])
+                db.execute(
+                    "UPDATE rules SET active=? WHERE owner=? AND id=?",
+                    (int(form["active"]), owner, ident),
+                )
             else:
                 raise Problem("invalid_action")
             event(db, owner, ident, action)
@@ -205,15 +249,18 @@ class Library:
             result["request_status"] = self.catalog(owner).status(j["data"]["remote"])["status"]
         return result
 
-    def start_import(
-        self, owner, key, library_id, result_id=None, *, destinations=None, wish=None, notice=None
-    ):
+    def require_upload(self, owner, library_id):
         require(
             any(
                 lib["id"] == library_id and lib["can_upload"]
                 for lib in self.clients[owner].libraries()
             )
         )
+
+    def start_import(
+        self, owner, key, library_id, result_id=None, *, destinations=None, wish=None, notice=None
+    ):
+        self.require_upload(owner, library_id)
         params = {"library_id": library_id}
         kind, state = "import", "awaiting_upload"
         if result_id:
@@ -275,12 +322,22 @@ class Library:
                 )
         return self.status(owner, j["id"])
 
-    def receive(self, owner, ident, filename, data, *, folder=False):
+    def receive(self, owner, ident, filename, data, *, folder=False, agent=False):
         with self.ledger.tx() as db:
             j = job(db, owner, ident)
             require(j["kind"] == "import")
             if folder:
                 require(j["state"] in ("queued", "downloading") and "result_id" in j["data"])
+            elif agent:
+                transfer = j["data"].get("transfer", {})
+                require(
+                    (j["state"], transfer.get("mode"))
+                    in {("awaiting_file", "binary"), ("downloading", "reference")}
+                    and now() - j["created"] < 900,
+                    "ticket_invalid",
+                )
+                require(transfer.get("size") in (None, len(data)), "file_size")
+                require(transfer.get("sha256") in (None, digest(data)), "checksum_mismatch")
             else:
                 require(
                     j["state"] == "awaiting_upload" and now() - j["created"] < 900, "ticket_invalid"
@@ -293,11 +350,15 @@ class Library:
         )
         try:
             try:
-                if "edition" in meta:
+                if agent and fmt == "epub":
+                    cleaned, meta["quality"] = prepare_edition(data, {}, self.limit)
+                    meta["edition"] = {"format": fmt}
+                elif "edition" in meta and fmt == "epub":
                     require(fmt == meta["edition"]["format"], "invalid_document")
-                if "edition" in meta and fmt == "epub":
                     cleaned, meta["quality"] = prepare_edition(data, meta["edition"], self.limit)
                 else:
+                    if "edition" in meta:
+                        require(fmt == meta["edition"]["format"], "invalid_document")
                     cleaned = validate(data, fmt, self.limit)
             except InvalidBook:
                 store(self.ledger.root, "quarantine", data, "blocked")
@@ -323,7 +384,12 @@ class Library:
                 ):
                     transition(db, j, "review", "edition_mismatch")
                 elif claim(db, j, "import", f"{meta['library_id']}/{meta['sha256']}"):
-                    transition(db, j, "queued")
+                    transition(
+                        db,
+                        j,
+                        "review" if meta.get("review_requested") else "queued",
+                        "review_requested" if meta.get("review_requested") else None,
+                    )
         except OSError:
             with self.ledger.tx() as db:
                 transition(db, j, "failed", "storage_failure")
@@ -378,15 +444,43 @@ class Library:
             j, _ = reserve(db, owner, "send", key, params, "queued", data)
         return public(j)
 
-    def propose(self, owner, key, kind, params):
-        require(kind in ("delete", "metadata", "shelf"))
+    def resend(self, owner, key, previous, reason):
+        require(
+            previous["kind"] == "send"
+            and previous["state"] == "smtp_accepted"
+            and not previous["data"]["test"],
+            "resend_denied",
+        )
+        require(4 <= len(reason.strip()) <= 200, "reason_required")
+        data = previous["data"]
+        return self.send(
+            owner,
+            key,
+            data["book_id"],
+            data["device_id"],
+            reason=reason.strip(),
+            expected_hash=data.get("sha256"),
+        )
+
+    def propose(self, owner, key, kind, params, *, approval=True):
+        require(kind in ("delete", "metadata", "shelf", "convert", "remove_format"))
         data = dict(params)
         if params.get("book_id"):
             book = self.clients[owner].get_book(params["book_id"])
+            if kind in {"metadata", "delete", "convert", "remove_format"} and not approval:
+                self.require_private_book(owner, book)
             data.update(title=book["title"], version=book["last_modified"])
         with self.ledger.tx() as db:
-            j, _ = reserve(db, owner, kind, key, params, "approval", data)
+            j, _ = reserve(db, owner, kind, key, params, "approval" if approval else "queued", data)
         return public(j)
+
+    def require_private_book(self, owner, book):
+        private_ids = {
+            entry["id"]
+            for entry in self.clients[owner].libraries()
+            if entry["kind"] == "own" and entry["is_private"]
+        }
+        require(book["library_ids"] and set(book["library_ids"]) <= private_ids, "private_only")
 
     def decide(self, owner, ident, action, reason="", *, auto_library=None):
         if auto_library is not None:
@@ -446,10 +540,26 @@ class Library:
             elif action == "approve":
                 require(state == "approval" and now() - j["created"] < 900)
                 transition(db, j, "queued")
+            elif action == "continue_import":
+                require(
+                    j["kind"] == "import"
+                    and state == "review"
+                    and j["error"] == "review_requested"
+                    and "remote" not in data
+                )
+                transition(db, j, "queued")
             elif action == "cancel":
                 require(
                     state
-                    in ("approval", "awaiting_upload", "failed", "review", "queued", "downloading")
+                    in (
+                        "approval",
+                        "awaiting_upload",
+                        "awaiting_file",
+                        "failed",
+                        "review",
+                        "queued",
+                        "downloading",
+                    )
                 )
                 if (
                     j["kind"] == "import"
@@ -479,6 +589,9 @@ class Library:
 
     def automations(self, owner, j, book):
         data = j["data"]
+        grant = self.grants.get(data.get("mcp_credential", {}).get("id"))
+        if "mcp_credential" in data and (grant is None or "kindle:send" not in grant.permissions):
+            return []
         if data.get("destinations") == []:
             return []
         if (
@@ -518,6 +631,8 @@ class Library:
             ).fetchall()
         sent = {}
         for rule in rules:
+            if grant and grant.devices is not None and rule["device"] not in grant.devices:
+                continue
             if rule["account"] in sent or not matches(rule, data["source"], book):
                 continue
             key = f"auto/{j['id']}/{rule['id']}"

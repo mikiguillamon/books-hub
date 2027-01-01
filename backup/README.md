@@ -51,3 +51,5 @@ La [versión estable de restic](https://github.com/restic/restic/releases/tag/v0
 ## Proveedores y deseos
 
 La captura de `state` incluye el ledger v2, ofertas de archivo, credenciales cifradas, historial, deseos, originales y derivados. Mantén `PROVIDER_KEY` en custodia independiente. La caché de búsquedas y las estadísticas de proceso son efímeras. Ningún almacenamiento de catálogo debe reutilizar el bucket, credencial o volumen de las copias. Para el ensayo de restauración bloquea la salida de red, detén envíos y revisa los deseos antes de permitir contactos externos. Ver [migración y reversión](../docs/runbook.md#actualizar-y-revertir-la-federación).
+
+El estado de Books Hub puede contener transferencias binarias parciales. Se protegen como libros durante el respaldo, caducan en el bridge y requieren la misma credencial para reanudarse. Las referencias firmadas de adjuntos no forman parte del respaldo. Conserva la configuración de credenciales MCP en el gestor de secretos y verifica que la restauración está aislada antes de reactivar operaciones. Consulta [reversión del MCP](../docs/runbook.md#revertir-la-actualización-del-mcp).

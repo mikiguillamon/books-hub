@@ -1,0 +1,643 @@
+import re
+import struct
+import zlib
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from src.app import Identity, build
+from src.library.ingest import digest
+from src.library.ledger import Ledger, job, now, transition
+from src.library.service import Library
+from src.library.worker import Worker
+from src.providers import Catalog
+from tests.epub_sample import synthetic
+from tests.test_library import FIX, Reader, verify
+
+HOST = "bridge:8000"
+SOURCE = "attachments.example.invalid"
+URL = f"https://{SOURCE}/download?sig=synthetic-secret"
+EPUB = synthetic("Edición sintética de transferencia", "transfer")
+PDF = (FIX / "complex.pdf").read_bytes()
+
+
+def headers(key, **extra):
+    return {"Authorization": f"Bearer {key * 32}", **extra}
+
+
+def rpc(client, key, method, params, **extra):
+    response = client.post(
+        "/mcp",
+        headers=headers(key, Accept="application/json, text/event-stream", **extra),
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+    )
+    assert response.status_code == 200
+    return response.json()["result"]
+
+
+def call(client, key, tool_name, **args):
+    return rpc(client, key, "tools/call", {"name": tool_name, "arguments": args})[
+        "structuredContent"
+    ]
+
+
+def check_patch(client, key, path, offset, part, expected=200, **extra):
+    response = client.patch(
+        path,
+        headers=headers(
+            key,
+            **{
+                "Content-Type": "application/octet-stream",
+                "Upload-Offset": str(offset),
+                **extra,
+            },
+        ),
+        content=part,
+    )
+    assert response.status_code == expected
+    return response.json()
+
+
+def user(ident, **kwargs):
+    return Identity.model_validate(
+        dict(name=f"reader{ident}", cwa_id=ident, password="synthetic", **kwargs)
+    )
+
+
+class CWA(Reader):
+    def upload(self, path, library_id):
+        assert library_id == self.owner
+        self.uploads += 1
+        self.raw = path.read_bytes()
+        return "ticket"
+
+    def get_book(self, book_id):
+        return dict(super().get_book(book_id), title="Edición sintética de transferencia")
+
+    def download(self, *args):
+        return EPUB
+
+    def update_cover(self, book_id, cover):
+        self.cover = book_id, cover
+
+    def update_metadata(self, book_id, changes):
+        self.changes = book_id, changes
+
+    def manage_shelves(self, action, shelf_id, book_id, name):
+        self.shelf = action, shelf_id, book_id, name
+        return {"id": 8}
+
+
+@pytest.fixture
+def setup(tmp_path):
+    gateway = Mock(
+        side_effect=lambda request: httpx.Response(
+            200,
+            headers={"content-type": "application/epub+zip", "content-length": str(len(EPUB))},
+            stream=httpx.ByteStream(EPUB),
+        )
+    )
+    mailer = Mock(enabled=True, sender="synthetic@example.invalid")
+    mailer.send.return_value = "smtp_accepted"
+    lib = Library(
+        Ledger(tmp_path),
+        {i: CWA(i) for i in [1, 2]},
+        {},
+        mailer,
+        "http://127.0.0.1:18080",
+        attachment_hosts=[SOURCE],
+        attachment_transport=httpx.MockTransport(gateway),
+    )
+    sc = ["library:read", "library:import", "kindle:read", "kindle:send"]
+    profiles = [
+        user(
+            1,
+            panel="p" * 32,
+            read="r" * 32,
+            write="w" * 32,
+            providers=True,
+            provider_admin=True,
+            mcp_credentials=[
+                dict(
+                    id="individual",
+                    token="i" * 32,
+                    kind="individual",
+                    permissions=sc,
+                    libraries=[1],
+                ),
+                dict(
+                    id="shared",
+                    token="s" * 32,
+                    kind="shared",
+                    permissions=sc,
+                    libraries=[1],
+                    devices=[],
+                ),
+                dict(id="shared-read", token="b" * 32, kind="shared", permissions=["library:read"]),
+                dict(
+                    id="admin",
+                    token="a" * 32,
+                    kind="shared",
+                    permissions=[
+                        *sc,
+                        "admin:manage",
+                        "library:edit",
+                        "library:download",
+                        "library:organize",
+                        "kindle:manage",
+                        "library:delete",
+                        "library:convert",
+                        "providers:manage",
+                    ],
+                ),
+            ],
+        ),
+        user(
+            2,
+            panel="o" * 32,
+            read="d" * 32,
+            mcp_credentials=[
+                dict(id="other", token="x" * 32, kind="service", permissions=sc, libraries=[2]),
+            ],
+        ),
+    ]
+
+    def app():
+        return TestClient(build(lib, profiles, [HOST], run_worker=False), base_url=f"http://{HOST}")
+
+    yield lib, gateway, profiles, app
+    lib.ledger.close()
+
+
+def reference(**kwargs):
+    return dict(
+        library_id=1,
+        idempotency_key="attached-ebook",
+        file={
+            "file_id": "file_synthetic",
+            "download_url": URL,
+            "file_name": "sample.epub",
+            **kwargs,
+        },
+    )
+
+
+def tick(lib, lane="all"):
+    with lib.ledger.tx() as db:
+        db.execute("UPDATE jobs SET due=0")
+    return Worker(lib).tick(lane)
+
+
+def test_native_mcp_discovery_and_verified_delivery(setup):
+    lib, source, _, app = setup
+    _, device = verify(lib)
+    with app() as client:
+        init = rpc(
+            client,
+            "i",
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "tests", "version": "1"},
+            },
+        )
+        assert init["serverInfo"]["name"] == "books-hub"
+        tools = {t["name"]: t for t in rpc(client, "i", "tools/list", {})["tools"]}
+        assert tools["library_import_file"]["_meta"]["openai/fileParams"] == ["file"]
+        file_schema = tools["library_import_file"]["inputSchema"]["$defs"]["Attachment"]
+        assert set(file_schema["required"]) == {"file_id", "download_url"}
+        assert "library_admin_health" not in tools
+        assert "library_find_duplicates" not in tools
+        assert call(client, "a", "library_admin_health")["result"]["ledger"] == "ok"
+        assert call(client, "b", "library_import_file", **reference())["error"] == "denied"
+        assert "library_import_file" not in {
+            t["name"] for t in rpc(client, "b", "tools/list", {})["tools"]
+        }
+        assert (
+            client.post(
+                "/mcp",
+                headers=headers(
+                    "s",
+                    **{
+                        "x-library-read-only": "1",
+                    },
+                ),
+            ).status_code
+            == 403
+        )
+        assert (
+            call(client, "i", "library_import_file", **(reference() | {"library_id": 2}))["error"]
+            == "denied"
+        )
+        assert (
+            call(
+                client,
+                "s",
+                "library_import_file",
+                **reference(),
+                delivery="device",
+                device_id=device,
+            )["error"]
+            == "denied"
+        )
+        params = dict(**reference(), delivery="device", device_id=device, sha256=digest(EPUB))
+        queued = call(client, "i", "library_import_file", **params)["result"]
+        assert queued["state"] == "queued" and URL not in str(queued)
+        assert (
+            call(client, "x", "library_job_status", job_id=queued["job_id"])["error"] == "not_found"
+        )
+        assert tick(lib, "download")
+        assert tick(lib, "effects")
+        assert tick(lib, "effects")
+        result = call(client, "i", "library_job_status", job_id=queued["job_id"])["result"]
+        assert result["state"] == "ready" and result["sha256"] == digest(EPUB)
+        assert (lib.ledger.root / "originals" / f"{digest(EPUB)}.epub").read_bytes() == EPUB
+        assert tick(lib, "effects")
+        assert (
+            call(client, "i", "library_job_status", job_id=result["delivery_ids"][0])["result"][
+                "state"
+            ]
+            == "smtp_accepted"
+        )
+        assert (
+            call(client, "i", "library_import_file", **params)["result"]["job_id"]
+            == queued["job_id"]
+        )
+        duplicate = call(client, "s", "library_import_file", **reference())["result"]
+        assert tick(lib, "download")
+        assert (
+            call(client, "s", "library_job_status", job_id=duplicate["job_id"])["result"][
+                "duplicate_of"
+            ]
+            == queued["job_id"]
+        )
+        assert lib.mailer.send.call_count == 1
+        assert lib.clients[1].uploads == 1
+        with lib.ledger.tx() as db:
+            assert db.execute(
+                "SELECT event FROM audit WHERE event LIKE 'mcp/shared/shared/%'"
+            ).fetchall()
+            assert not any(URL in text for text in db.iterdump())
+        assert source.call_count == 2
+
+
+def test_reference_refresh_revocation_and_negative_responses(setup):
+    lib, source, profiles, app = setup
+    with app() as client:
+        assert (
+            call(
+                client,
+                "s",
+                "library_import_file",
+                **reference(
+                    download_url="https://other.example.invalid/file",
+                ),
+            )["error"]
+            == "attachment_source_denied"
+        )
+        assert (
+            call(
+                client,
+                "s",
+                "library_import_file",
+                **reference(
+                    file_name="../sample.epub",
+                ),
+            )["error"]
+            == "invalid_filename"
+        )
+        queued = call(client, "s", "library_import_file", **reference())["result"]
+    lib.ledger.close()
+    lib.ledger = Ledger(lib.ledger.root)
+    lib.transfers.pending.clear()
+    with app() as client:
+        ident = queued["job_id"]
+        assert call(client, "s", "library_job_status", job_id=ident)["result"]["error"] == (
+            "attachment_refresh_required"
+        )
+        refreshed = reference(download_url=f"https://{SOURCE}/download?sig=reissued")
+        assert call(client, "s", "library_import_file", **refreshed)["result"]["job_id"] == ident
+        source.side_effect = None
+        source.return_value = httpx.Response(
+            302, headers={"location": "https://other.example.invalid/a"}
+        )
+        assert tick(lib, "download")
+        assert call(client, "s", "library_job_status", job_id=ident)["result"]["error"] == (
+            "attachment_unavailable"
+        )
+        assert source.call_count == 1
+        assert call(client, "s", "library_import_file", **refreshed)["result"]["job_id"] == ident
+    profiles[0].mcp_credentials = [c for c in profiles[0].mcp_credentials if c.kind != "shared"]
+    with app() as client:
+        assert client.post("/mcp", headers=headers("s")).status_code == 401
+        assert tick(lib, "download")
+        assert call(client, "i", "library_job_status", job_id=ident)["result"]["error"] == (
+            "credential_revoked"
+        )
+    assert source.call_count == 1
+
+
+def test_binary_resumes_across_restart_and_binds_credential_and_checksum(setup):
+    lib, _, _, app = setup
+    content = PDF.replace(b"%%EOF", b"%synthetic padding\n" * 250_000 + b"%%EOF")
+    assert len(content) > 4_000_000
+    with app() as client:
+        params = dict(
+            library_id=1,
+            idempotency_key="large-pdf",
+            filename="sample.pdf",
+            mime_type="application/pdf",
+            size=len(content),
+            sha256=digest(content),
+            delivery="none",
+            review=True,
+        )
+        result = call(client, "i", "library_upload_begin", **params)["result"]
+        path = result["transfer_path"]
+        assert re.fullmatch(r"/transfers/[a-f0-9]{32}", path)
+        assert client.get(path, headers=headers("s")).status_code == 404
+        assert client.get(path, headers=headers("x")).status_code == 404
+        assert check_patch(client, "i", path, 1, b"x", 409)["error"] == "upload_offset"
+        boundary = 3_000_000
+        assert check_patch(client, "i", path, 0, content[:boundary])["offset"] == boundary
+    lib.ledger.close()
+    lib.ledger = Ledger(lib.ledger.root)
+    with app() as client:
+        assert client.get(path, headers=headers("i")).json()["offset"] == boundary
+        assert check_patch(client, "i", path, 0, content[:boundary])["offset"] == boundary
+        assert check_patch(client, "i", path, boundary, content[boundary:])["state"] == "review"
+        assert check_patch(client, "i", path, boundary, content[boundary:])["state"] == "review"
+        assert not list(lib.transfers.folder.iterdir())
+        assert (
+            call(
+                client,
+                "i",
+                "library_manage_job",
+                job_id=result["job_id"],
+                action="continue_import",
+                idempotency_key="continue-file",
+            )["result"]["state"]
+            == "queued"
+        )
+        assert tick(lib, "effects") and tick(lib, "effects")
+        assert lib.clients[1].raw == content
+        bad = call(
+            client,
+            "i",
+            "library_upload_begin",
+            **(
+                params
+                | {
+                    "size": len(EPUB),
+                    "filename": "different.epub",
+                    "mime_type": "application/epub+zip",
+                    "idempotency_key": "wrong-digest",
+                    "sha256": "1" * 64,
+                }
+            ),
+        )["result"]
+        assert check_patch(client, "i", bad["transfer_path"], 0, EPUB, 400)["error"] == (
+            "checksum_mismatch"
+        )
+        with lib.ledger.tx() as db:
+            db.execute("UPDATE jobs SET created=? WHERE id=?", (now() - 901, bad["job_id"]))
+        tick(lib, "download")
+        assert client.get(bad["transfer_path"], headers=headers("i")).json()["state"] == "cancelled"
+
+
+def test_interrupted_binary_admission_can_finish_without_resending_verified_chunks(setup):
+    lib, _, _, app = setup
+    with app() as client:
+        result = call(
+            client,
+            "s",
+            "library_upload_begin",
+            library_id=1,
+            idempotency_key="interrupt",
+            filename="good.epub",
+            size=len(EPUB),
+            sha256=digest(EPUB),
+        )["result"]
+        ident = result["job_id"]
+        with lib.ledger.tx() as db:
+            transition(db, job(db, 1, ident), "receiving")
+    lib.transfers.folder.mkdir()
+    (lib.transfers.folder / ident).write_bytes(EPUB)
+    lib.ledger.close()
+    lib.ledger = Ledger(lib.ledger.root)
+    with app() as client:
+        assert (
+            check_patch(client, "s", result["transfer_path"], len(EPUB), b"")["state"] == "queued"
+        )
+
+
+def test_catalogue_cover_metadata_rules_and_destructive_approval(setup):
+    lib, source, _, app = setup
+    _, device = verify(lib)
+
+    def png_chunk(name, data):
+        return (
+            struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+        )
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 24, 32, 8, 2, 0, 0, 0))
+        + png_chunk(b"IDAT", zlib.compress(b"\0" * (1 + 3 * 24) * 32))
+        + png_chunk(b"IEND", b"")
+    )
+    source.side_effect = lambda _: httpx.Response(
+        200,
+        headers={"content-type": "image/png"},
+        stream=httpx.ByteStream(png),
+    )
+    with app() as client:
+        edit = call(
+            client,
+            "a",
+            "library_update_metadata",
+            book_id=9,
+            idempotency_key="metadata-edit",
+            changes={"title": "Synthetic title"},
+        )["result"]
+        assert edit["state"] == "queued" and tick(lib, "effects")
+        assert lib.clients[1].changes == (9, {"title": "Synthetic title"})
+        book_args = dict(
+            book_id=9,
+            idempotency_key="change-cover",
+            file=reference(file_name="cover.png", mime_type="image/png")["file"],
+        )
+        cover = call(client, "a", "library_update_cover", **book_args)["result"]
+        assert tick(lib, "download") and tick(lib, "effects")
+        assert lib.clients[1].cover == (9, png)
+        assert (
+            call(client, "a", "library_job_status", job_id=cover["job_id"])["result"]["state"]
+            == "ready"
+        )
+        assert (
+            call(client, "a", "library_update_cover", **book_args)["result"]["job_id"]
+            == cover["job_id"]
+        )
+        download = call(client, "a", "library_download_book", book_id=9)["result"]["download_path"]
+        assert client.get(download, headers=headers("b")).status_code == 403
+        assert client.get(download, headers=headers("a")).content == EPUB
+        result = call(
+            client,
+            "a",
+            "library_manage_shelves",
+            action="rename",
+            name="Synthetic",
+            shelf_id=8,
+            idempotency_key="rename-shelf",
+        )["result"]
+        assert result["state"] == "queued" and tick(lib, "effects")
+        assert lib.clients[1].shelf == ("rename", 8, None, "Synthetic")
+        removal = call(
+            client, "a", "library_delete_shelf", shelf_id=8, idempotency_key="delete-shelf"
+        )["result"]
+        assert removal["state"] == "approval" and not tick(lib, "effects")
+        assert (
+            call(
+                client,
+                "a",
+                "library_manage_job",
+                job_id=removal["job_id"],
+                action="continue_import",
+                idempotency_key="cannot-approve",
+            )["error"]
+            == "denied"
+        )
+        rule = call(
+            client,
+            "a",
+            "library_manage_delivery_rules",
+            action="create",
+            library_id=1,
+            device_id=device,
+            idempotency_key="rule-create",
+        )["result"]
+        args = dict(action="enable", rule_id=rule["rule_id"], idempotency_key="rule-enable")
+        first = call(client, "a", "library_manage_delivery_rules", **args)["result"]
+        assert call(client, "a", "library_manage_delivery_rules", **args)["result"] == first
+        [configured] = call(client, "a", "library_list_delivery_rules")["result"]["rules"]
+        assert configured["active"] == 1
+        assert call(client, "s", "library_list_delivery_rules")["result"]["rules"] == []
+
+
+def test_standalone_conversion_resumes_without_submitting_twice(setup):
+    lib, _, _, app = setup
+    profile = lib.clients[1]
+    original = profile.get_book(9) | {"formats": ["PDF"]}
+    profile.get_book = Mock(return_value=original)
+    profile.convert = Mock(return_value="conversion-task")
+    profile.conversion_status = Mock(return_value=("pending", 70))
+    with app() as client:
+        result = call(
+            client,
+            "a",
+            "library_convert_book",
+            book_id=9,
+            source_format="pdf",
+            idempotency_key="new-conversion",
+        )["result"]
+        assert tick(lib, "effects")
+        with lib.ledger.tx() as db:
+            assert job(db, 1, result["job_id"])["data"]["remote"] == "conversion-task"
+    lib.ledger.close()
+    lib.ledger = Ledger(lib.ledger.root)
+    with app() as client:
+        assert tick(lib, "effects")
+        status = call(client, "a", "library_job_status", job_id=result["job_id"])["result"]
+        assert status["state"] == "processing" and status["progress"] == 70
+        profile.get_book.return_value = original | {"formats": ["PDF", "EPUB"]}
+        profile.conversion_status.return_value = ("done", 100)
+        assert tick(lib, "effects")
+        status = call(client, "a", "library_job_status", job_id=result["job_id"])["result"]
+        assert status["state"] == "ready" and status["sha256"] == digest(EPUB)
+    profile.convert.assert_called_once_with(9, "PDF")
+
+
+def test_provider_change_requires_administrator_and_replays_idempotently(setup):
+    lib, _, _, app = setup
+    lib.catalogs[1] = Catalog(FIX, None, lib.limit, scope="1")
+    args = dict(provider="folder", enabled=False, idempotency_key="pause-provider")
+    with app() as client:
+        assert call(client, "s", "library_set_provider_enabled", **args)["error"] == "denied"
+        first = call(client, "a", "library_set_provider_enabled", **args)["result"]
+        assert first["state"] == "ready" and first["enabled"] is False
+        assert lib.catalog(1).capabilities() == {}
+        assert call(client, "a", "library_set_provider_enabled", **args)["result"] == first
+        enabled = call(
+            client,
+            "a",
+            "library_set_provider_enabled",
+            **(
+                args
+                | {
+                    "enabled": True,
+                    "idempotency_key": "enable-provider",
+                }
+            ),
+        )["result"]
+        assert enabled["state"] == "ready" and "folder" in lib.catalog(1).capabilities()
+
+
+def test_resend_requires_accepted_delivery_and_blocks_unresolved_effect(setup):
+    lib, _, _, app = setup
+    _, device = verify(lib)
+    with app() as client:
+        first = call(
+            client,
+            "i",
+            "library_send_to_kindle",
+            book_id=9,
+            device_id=device,
+            idempotency_key="first-delivery",
+        )["result"]
+        assert tick(lib, "effects")
+        args = dict(
+            delivery_id=first["job_id"],
+            reason="Requested second copy",
+            idempotency_key="first-resend",
+        )
+        second = call(client, "i", "library_resend_to_kindle", **args)["result"]
+        lib.mailer.send.return_value = "uncertain"
+        assert tick(lib, "effects")
+        assert (
+            call(client, "i", "library_job_status", job_id=second["job_id"])["result"]["state"]
+            == "uncertain"
+        )
+        assert (
+            call(
+                client,
+                "i",
+                "library_resend_to_kindle",
+                **(
+                    args
+                    | {
+                        "delivery_id": second["job_id"],
+                    }
+                ),
+            )["error"]
+            == "resend_denied"
+        )
+        queued = call(
+            client,
+            "i",
+            "library_resend_to_kindle",
+            **(
+                args
+                | {
+                    "idempotency_key": "blocked-resend",
+                }
+            ),
+        )["result"]
+        assert tick(lib, "effects")
+        assert (
+            call(client, "i", "library_job_status", job_id=queued["job_id"])["result"]["error"]
+            == "delivery_unresolved"
+        )
+        assert lib.mailer.send.call_count == 2

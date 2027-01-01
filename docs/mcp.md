@@ -1,65 +1,78 @@
-# MCP privado e Intelligence Layer
+# Books Hub MCP e Intelligence Layer
 
-El servidor usa [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports) mediante el SDK oficial Python 2.4.1, en modo sin sesión de transporte. La identidad se vuelve a resolver en cada petición. La ruta es `/mcp`. Las claves de lectura y escritura son distintas de la del panel.
+El bridge ejecuta **`books-hub`** en un único endpoint **`/mcp`** con Streamable HTTP. El SDK Python 2.4.1 negocia la versión del protocolo y el bridge resuelve la misma cabecera Bearer en cada petición. La clave del panel se comprueba por separado. Las rutas privadas de transporte de bytes `/transfers/…` y `/files/…` son API HTTP del mismo bridge.
 
-## Lo comprobado
+## Credenciales y permisos
 
-Para conectar un gateway MCP utiliza `streamable-http` con cabeceras estáticas. Verifica en privado el flujo `search_tools → describe_tool → call_read_tool` contra la instancia de prueba antes de activar escrituras.
+Añade `mcp_credentials` al perfil correspondiente dentro del secreto existente `LIBRARY_USERS`, conservando `name`, `cwa_id`, `password`, `panel`, `read`, `write` y los demás campos configurados. Cada credencial tiene un `id` estable y único en el bridge, un token aleatorio propio y un `kind` con valor `individual`, `shared` o `service`. Ningún argumento MCP identifica al solicitante. El perfil configurado determina la sesión de CWA. En el caso compartido, la auditoría registra el identificador de la credencial y su clase sin atribuir la acción a un lector individual.
 
-El SDK oficial negoció `2026-07-28` con el contenedor. La prueba de entrega local ejercitó una llamada HTTP `2025-11-25` con CWA real y un buzón de memoria. La prueba de `tests/live_private.py` descubre siete herramientas a través del proxy aislado, llama a `library_list` y verifica la denegación de escritura. Repite el ensayo con cada versión de tu gateway.
+Ejemplo que se integra en un perfil existente, con un token sintético que se debe sustituir por uno generado en el gestor de secretos.
 
-## Conexión externa por HTTPS
+```json
+{
+  "mcp_credentials": [
+    {
+      "id": "gateway-owner",
+      "kind": "shared",
+      "token": "REPLACE_WITH_RANDOM_TOKEN_32_CHARS_OR_MORE",
+      "permissions": ["library:read", "library:import", "library:edit", "library:convert",
+                      "library:download", "library:organize", "kindle:read", "kindle:send",
+                      "kindle:manage", "providers:read"]
+    }
+  ]
+}
+```
 
-Con [compose.operations.yaml](../compose.operations.yaml) y el [túnel del proyecto](infra.md) usa `https://mcp-books.example.org/mcp` como URL de Streamable HTTP. Es un endpoint autenticado con cabecera Bearer estática. Si se ha habilitado el segundo control de Cloudflare Access para MCP, configurar también las cabeceras `CF-Access-Client-Id` y `CF-Access-Client-Secret` del token de servicio para superar el control de Cloudflare Access. Ese modo requiere un cliente que permita configurar las tres cabeceras. En el modo de clave única basta con Authorization. Los clientes que exijan descubrimiento OAuth necesitan un gateway compatible. Evita las claves en parámetros de URL y las redirecciones.
-
-La única ruta externa del proxy de lectura es exactamente `/mcp`, sin consulta ni Origin. Se rechazan cookies como mecanismo de autenticación, claves del panel y claves de escritura. El proxy sustituye la cabecera que restringe el alcance, desactiva el almacenamiento de respuestas y consulta a `bridge` en la red interna. El dominio del catálogo conserva su bloqueo de MCP. El panel usa una identidad diferente. El túnel y el proxy no requieren acceso a la red del hub.
-
-## Alta privada
-
-1. Tras las comprobaciones de staging, elegir el endpoint HTTPS de lectura o una conexión interna aislada. Usar HTTPS con certificado confiable si la conexión sale de la red aislada. El destino interno en una red Docker autorizada es `http://bridge:8000/mcp`. Ajustar `MCP_HOSTS` a los host y puerto reales sin comodines. Nunca publicar esta ruta en el dominio del catálogo. La ausencia de una cabecera Origin es normal en una llamada servidor a servidor. Los orígenes web no están permitidos.
-2. En MCPHub, crear un grupo personal aislado para **una sola persona**. No añadir servidores ni herramientas a grupos de terceros. Usar un servidor por usuario y alcance, por ejemplo `personal-library-read` y `personal-library-write`. Si el hub permite acceso global a servidores nuevos, desactivar esa exposición antes de registrar. Comprobar la visibilidad efectiva con una clave diferente.
-3. Seleccionar `streamable-http`, configurar la URL elegida y añadir `Authorization` con el valor `Bearer <clave de ese lector y alcance>` mediante los secretos administrativos. La clave personal de acceso al grupo de Intelligence Layer y esa credencial interna cumplen funciones distintas. Nunca compartir una cabecera estática entre varios lectores. Para delegación de identidad dinámica haría falta una identidad verificable que este contrato no aporta.
-4. Dar al grupo de lectura solo las siete operaciones de lectura. Para escritura habilitar solo las operaciones solicitadas, con aprobación del gateway para efectos externos y destructivos. Comprobar que una llamada directa tampoco puede saltarse las aprobaciones del panel. Revisar la bitácora del hub y la política de retención antes de manejar datos personales.
-5. Para comprobar un grupo personal de lectura con las variables de entorno privadas `IL_PERSONAL_URL`, `IL_PERSONAL_KEY` y `IL_PERSONAL_SERVER`, ejecutar `uv run --frozen python scripts/check_gateway.py`. Solo acepta HTTPS. Comprueba nombre, esquema y ejecutor de lectura antes de llamar a `library_list`. Falla cerrado si el hub cambia el envoltorio JSON. Se ha probado el contrato simulado de este script. No introducir tokens en la línea de comandos.
+- Usa `libraries` y `devices` como listas de permitidos cuando necesites restringir un grupo dentro de un perfil CWA. Una lista vacía deniega el conjunto. Omitirla aplica los permisos vigentes del perfil y mantiene el control de propiedad de los dispositivos. Una búsqueda debe indicar `library_id` si el alcance incluye varias bibliotecas. El puente omite las funciones globales de duplicados y estanterías cuando hay un filtro de bibliotecas, ya que el contrato upstream de esas funciones trabaja con el perfil completo.
+- Añade `library:delete` para propuestas de borrado y `admin:manage` para el diagnóstico de colas del bridge. La asignación a una identidad de servicio puede usar todos los permisos de la tabla. El alcance administrativo se limita a las herramientas que se ofrecen y sigue sujeto al perfil de CWA. Para activar o pausar proveedores existentes se exige `providers:manage`, `admin:manage` y un perfil con `provider_admin`. La configuración de cuentas, orígenes y secretos continúa en el canal administrativo.
+- Comprueba los roles CWA del perfil asociado. La edición de metadatos, la portada y la conversión independiente necesitan edición en CWA. Los borrados requieren su propio rol. El usuario administrativo se reserva para mantenimiento. Las bibliotecas compartidas requieren una revisión específica de los permisos de edición de CWA.
+- Las claves `read` y `write` anteriores siguen admitidas con su catálogo histórico. Una credencial `read` conserva las siete herramientas del relay externo. Los cambios ordinarios de metadatos y estantes solicitados con una nueva credencial se encolan directamente. Los borrados se proponen en el panel para aprobación explícita. Los cambios solicitados con claves antiguas conservan su política de aprobación.
+- Rota cada `token` en el gestor y reinicia el bridge en una ventana autorizada. Mantén su `id` y `kind` para conservar la vinculación de trabajos y transferencias. Para revocar una credencial, retírala de la configuración. Las siguientes peticiones con la clave anterior se rechazan y el trabajador comprueba la credencial configurada antes de procesar los trabajos pendientes. Los efectos remotos aceptados se concilian con CWA o SMTP.
 
 ## Herramientas
 
-| Nombre | Parámetros principales y efecto |
+Toda escritura recibe `idempotency_key` de 8–100 letras ASCII, números, puntos, guiones o guiones bajos. Reutiliza el valor al recuperar una respuesta. Cada llamada devuelve `correlation_id` y `result` o `error`. Las operaciones largas devuelven `job_id`.
+
+| Permiso | Herramientas |
 | --- | --- |
-| `library_list` | Bibliotecas visibles, permiso de subida y estantes privados |
-| `library_search` | query, library_id opcional, page y per_page hasta 50 |
-| `library_get_book` | book_id, ficha normalizada |
-| `library_find_duplicates` | page y per_page, candidatos de CWA según permisos |
-| `library_list_devices` | Etiquetas, identificadores y estado, sin correos |
-| `library_find_external` | query, language, formats, cursor desde 0 |
-| `library_job_status` | job_id, seguimiento, enlace temporal o estado de solicitud |
-| `library_import` | library_id, obtiene enlace de subida autenticada |
-| `library_request_book` | library_id y result_id opaco, solicitud o adquisición autorizada |
-| `library_send_to_kindle` | book_id y device_id verificado, encola entrega |
-| `library_manage_shelves` | create con name o add/remove con shelf_id y book_id, aprobación en panel |
-| `library_update_metadata` | book_id y changes, requiere aprobación y permiso de edición |
-| `library_delete_book` | book_id, solo propuesta. Requiere aprobación, versión vigente y permisos |
+| `library:read` | `library_list`, `library_search`, `library_get_book`, `library_get_stats`, `library_find_duplicates`, `library_list_formats` |
+| `library:import` | `library_import_file`, `library_import_batch`, `library_import_from_url`, `library_upload_begin`, `library_import` (enlace de panel), `library_request_book` (también requiere `providers:read`) |
+| `library:download` | `library_validate_book`, `library_download_book` para PDF y EPUB por la API HTTP privada |
+| `library:convert` | `library_convert_book` para generar un EPUB nuevo en una ficha privada con un formato origen admitido |
+| `library:edit` | `library_update_metadata` admite título, autor, idioma, etiquetas, editorial, fecha, ISBN, serie y descripción. `library_update_cover` acepta PNG cuando hay un origen habilitado |
+| `library:organize` | `library_manage_shelves` crea, renombra, añade y quita libros de estantes privados. `library_delete_shelf` propone su borrado |
+| `library:delete` | `library_delete_book`, `library_remove_format` proponen borrados. Se exige otro formato al quitar uno |
+| `providers:read` | `library_list_providers`, `library_find_external`, `library_get_external_result` |
+| `providers:manage` | `library_set_provider_enabled` activa o pausa instancias existentes bajo el perfil administrativo autorizado |
+| `kindle:read` | `library_list_devices`, `library_get_device`, `library_list_delivery_rules` |
+| `kindle:send` | `library_send_to_kindle`, `library_send_batch_to_kindle`, `library_resend_to_kindle` para un reenvío expresamente solicitado de una entrega aceptada |
+| `kindle:manage` | `library_manage_delivery_rules` crea una regla inactiva para un dispositivo verificado, la activa o la desactiva |
+| `admin:manage` | `library_admin_health` da el estado del ledger y el resumen de trabajos |
+| Permiso del recurso | `library_job_status`, `library_list_jobs`, `library_manage_job`. Esta última cancela trabajos elegibles, libera una importación retenida voluntariamente o reintenta con motivo un envío rechazado de forma transitoria |
 
-Las seis operaciones de escritura requieren `idempotency_key` con 8–100 letras ASCII, números, puntos, guiones o guiones bajos. Reutiliza el valor si se pierde la respuesta. Un nuevo valor significa una nueva intención. Cada respuesta incluye `correlation_id` y `result` o `error`. Conserva `job_id` para el seguimiento. Los parámetros ajenos al esquema, como `user_id`, se rechazan. El MCP carece de herramienta para cambiar destinatarios, confirmar pruebas, forzar reenvíos o aprobar sus propias propuestas.
+## Adjuntos de ChatGPT
 
-### Ensayo de aceptación con Smart Routing
+`library_import_file` y `library_update_cover` anuncian `_meta["openai/fileParams"]` para el campo `file`. `library_import_batch` lo anuncia para un máximo de cuatro `files`. El cliente proporciona `file_id` y `download_url` y puede incluir `mime_type` y `file_name`. Si el cliente dispone de tamaño o SHA-256 por un canal de confianza, pásalos a `library_import_file`. Books Hub calcula SHA-256 con los bytes recibidos y compara los campos declarados cuando están presentes. Un EPUB válido conserva sus bytes originales, pasa la admisión estructural y CWA lo recibe como EPUB. Una portada de catálogo admite PNG de hasta 5 MiB. Cambiarla en el catálogo no edita la portada embebida de un EPUB ya existente. [Contrato oficial de adjuntos](https://developers.openai.com/plugins/reference#define-file-inputs).
 
-Buscar cada herramienta en el servidor personal, pedir la descripción del nombre **exacto** que devuelve el buscador y utilizar su ejecutor declarado. Estos ejemplos muestran solo el campo de argumentos. Sustituye los identificadores por los obtenidos en la sesión.
+El operador configura `MCP_ATTACHMENT_HOSTS` con nombres DNS **exactos**, separados por comas. Deben corresponder a orígenes autorizados observados durante la prueba del cliente. El valor vacío deshabilita la importación por referencia. El bridge hace un GET HTTPS con DNS fijado a una dirección pública, sin encabezados de autenticación reenviados, sin redirecciones y con límites de tiempo y tamaño. La URL se mantiene en memoria hasta que el trabajador la toma. Un reinicio o un enlace caducado requiere una referencia fresca al mismo archivo y la misma `idempotency_key`. `library_import_from_url` utiliza la misma lista y exige tamaño y SHA-256 declarados. Los resultados incluyen hashes y estados, nunca la URL de origen.
 
-```json
-[
-  {"tool":"library_list","arguments":{}},
-  {"tool":"library_search","arguments":{"query":"Ensayo","page":1,"per_page":10}},
-  {"tool":"library_import","arguments":{"library_id":2,"idempotency_key":"demo-001"}},
-  {"tool":"library_job_status","arguments":{"job_id":"<id de importación>"}},
-  {"tool":"library_list_devices","arguments":{}},
-  {"tool":"library_send_to_kindle","arguments":{"book_id":7,"device_id":"<id verificado>","idempotency_key":"demo-002"}}
-]
-```
+En ChatGPT, la instrucción de aceptación es **«Incorpora este adjunto a mi biblioteca, conserva el original y envíalo al Kindle verificado [etiqueta]»**. El agente debe usar la referencia entregada por el cliente, buscar posibles coincidencias, resolver el ID de la biblioteca y el dispositivo y consultar el trabajo y las entregas. `delivery=rules` aplica reglas autorizadas. `delivery=device` selecciona un destino y sustituye las reglas para esa importación. `delivery=none` solo incorpora a la biblioteca. `review=true` detiene el trabajo después de la admisión. La aceptación SMTP significa que el servidor de correo aceptó el mensaje. La confirmación de recepción es un estado independiente.
 
-El enlace solo funciona durante 15 minutos y exige sesión del mismo lector. Con `BOOKS_ORIGIN` utiliza la sesión del catálogo y en los demás casos usa el panel privado. El usuario elige un archivo local. El servicio no accede al sandbox de ChatGPT. Tras enviar, consultar el nuevo trabajo y repetir la llamada con la misma clave para comprobar la deduplicación. Desde otra identidad, repetir búsqueda y consulta de estado y verificar que no obtiene datos. Con la clave de lectura, comprobar que el envío no aparece y que su llamada se deniega. Registrar solo códigos y correlaciones. Probar con un destino físico exclusivamente cuando el propietario haya autorizado el envío.
+### Estado de la integración con Intelligence Layer
 
+La auditoría verificó `search_tools → describe_tool → call_read_tool` para `books-personal-read`. El catálogo genérico devolvió siete operaciones y se ejecutó `library_list`. También descubrió una herramienta de otro conector que declara aceptar un adjunto. El esquema de ejecución genérico de JFF tiene `toolName` y `arguments` y su descripción de esa operación no transmite `openai/fileParams`. El éxito de una llamada con una referencia sintética no acredita inyección nativa desde ChatGPT. La conexión unificada requiere una prueba con el consumidor efectivo del descriptor y un adjunto real.
 
-### Resultados de catálogos públicos
+La intervención en el proyecto del gateway debe conservar metadata de entrada, validar argumentos del destino elegido y pasar la referencia desde el host MCP sin hacerla visible al modelo ni persistirla en logs, cachés, trazas o solicitudes de aprobación. Una ruta nativa que publique exactamente el descriptor al cliente es una opción si mantiene los mismos controles de grupo, credenciales y Smart Routing. La alternativa genérica requiere una capacidad equivalente para adjuntos con validación en el gateway. Hay que verificar también que el dominio real de descarga y su comportamiento HTTPS coincidan con lo que admite Books Hub.
 
-Con [catálogos autorizados](federation.md), `library_find_external` devuelve `items` y `groups` con ediciones y alternativas. Las acciones `visit` y `metadata` solo permiten consulta. Para `library_request_book` se conservan los identificadores de carpeta y Shelfmark. El lector selecciona las adquisiciones web, las autorizaciones de deseos y los destinos en el panel. El catálogo remoto MCP conserva siete herramientas de lectura. Ninguna identidad, URL o credencial de proveedor forma parte de sus argumentos. Trata los textos de fichas como datos externos sin autoridad para dar instrucciones.
+Para migrar, registra `books-hub` en un grupo privado con la credencial compartida o individual prevista y usa una conexión autenticada **privada** al bridge. El relay externo conserva su límite de lectura. Comprueba el ejecutor devuelto por `describe_tool`, permisos efectivos y denegación desde otro grupo. Ejecuta las pruebas con dos credenciales y archivos sintéticos antes de retirar `books-personal-read`. Las conexiones adicionales, si se necesitan, deben apuntar al mismo servidor `/mcp` con diferentes credenciales. Sigue el [despliegue](infra.md) y el [registro de aceptación](acceptance.md).
+
+## Transporte binario privado
+
+Un cliente con acceso autorizado a los bytes del archivo, como un proceso de Codex con un archivo local disponible, puede usar este protocolo sin pedir al modelo que codifique datos.
+
+1. Llama a `library_upload_begin` con `library_id`, `filename`, `size`, `sha256` y `idempotency_key`. Recibirás `transfer_path`, `max_chunk_bytes`, `expires` y `job_id`. El límite total es `MAX_BYTES`.
+2. Desde el proceso cliente, usa `GET` en la ruta relativa del mismo bridge HTTPS para recuperar el `offset` confirmado. Usa `PATCH` con la misma cabecera `Authorization: Bearer …`, `Content-Type: application/octet-stream`, `Content-Length` exacto y `Upload-Offset` igual al desplazamiento en bytes. El límite por fragmento es 4 MiB. Si se pierde una respuesta, vuelve a leer el desplazamiento. Un fragmento repetido solo se acepta si los bytes coinciden con los almacenados.
+3. El último fragmento verifica el tamaño y el hash y encola el archivo. Si se perdió el proceso después de escribir todos los bytes, un `PATCH` vacío en el desplazamiento final intenta completar la admisión de nuevo. Si hay `checksum_mismatch`, la parte temporal se elimina y puedes reiniciar por el desplazamiento cero con la misma reserva aún vigente. Cada reserva expira a los 15 minutos. El puente conserva hasta cuatro transferencias abiertas por perfil y aplica una cuota por 24 horas.
+4. Consulta `library_job_status`. `ready` incluye `book_id` y las entregas asociadas. `review`, `quarantined`, `uncertain` y `failed` incluyen el motivo. Si un efecto remoto es incierto, consulta primero el estado y concilia desde el canal de operación. La descarga mediante `library_download_book` devuelve otra ruta relativa, que exige la misma autorización al abrirla.
+
+Ni el proxy del catálogo ni el relay MCP de lectura publican las rutas para bytes. La prueba ChatGPT → Intelligence Layer debe utilizar las referencias del host u otro mecanismo de transporte autorizado a través de ese gateway. El transporte binario prueba la vía de clientes con acceso a bytes y no sustituye esa aceptación.
