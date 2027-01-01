@@ -11,6 +11,7 @@ flowchart LR
   G[Grupo personal Intelligence Layer] -. Bearer privado .-> M[/mcp/]
   M --> B
   B -->|Sesión y CSRF del lector| C
+  B -. Búsqueda y lectura HTTPS .-> F[Catálogos y archivos autorizados]
   B --> L[(Ledger, originales, versiones, cuarentena)]
   B -->|API privada| S[Shelfmark Lite :8084]
   S --> R[Pendientes del operador]
@@ -60,7 +61,7 @@ Las cuatro imágenes finales se construyen localmente. Los Dockerfile aplican m�
 | `providers/approved` | bridge /approved | Solo lectura para el servicio |
 | `state` | bridge /state | library.db, staging, originals, quarantine, versions |
 
-Un proceso de UVicorn, un trabajador y un bloqueo de archivo local evitan dos emisores simultáneos. El mutex serializa transacciones cortas. Las llamadas de red se hacen fuera de las transacciones. El estado `submitting`, `mutating` o `sending` se confirma antes del efecto remoto. Un cierre inesperado deja estos trabajos en `uncertain`. Una conversión con identificador conocido se vuelve a consultar. Nunca se reenvía el archivo si el historial de CWA se ha perdido.
+La [federación](federation.md) añade un grupo acotado de consultas y dos hilos de lectura para descargas y deseos. El [ADR 0003](adr/0003-federation.md) define los permisos y el modelo operativo. Un proceso de Uvicorn, un trabajador de efectos y un bloqueo de archivo local evitan dos emisores simultáneos. El mutex serializa transacciones cortas. Las llamadas de red se hacen fuera de las transacciones. El estado `submitting`, `mutating` o `sending` se confirma antes del efecto remoto. Un cierre inesperado deja estos trabajos en `uncertain`. Una conversión con identificador conocido se vuelve a consultar. Nunca se reenvía el archivo si el historial de CWA se ha perdido.
 
 La misma clave con argumentos diferentes se rechaza. Los reintentos SMTP mantienen Message-ID y hash. La deduplicación de envío usa lector, cuenta y hash del contenido, incluso si varias reglas seleccionan dispositivos diferentes. Regla y destinatario quedan en el trabajo. Solo se puede repetir expresamente desde el panel con motivo. Los sondeos y los reenvíos explícitos quedan fuera del mecanismo de supresión habitual.
 

@@ -22,6 +22,14 @@ class Item(TypedDict):
     format: str | None
     action: str
     url: NotRequired[str]
+    isbn: NotRequired[str]
+    external_id: NotRequired[str]
+    work_id: NotRequired[str]
+    translator: NotRequired[str]
+    edition: NotRequired[str]
+    publisher: NotRequired[str]
+    year: NotRequired[str]
+    license: NotRequired[str]
 
 
 class Provider:

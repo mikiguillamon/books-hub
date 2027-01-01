@@ -5,7 +5,11 @@ import secrets
 from email.utils import make_msgid
 from pathlib import Path
 
+from src.providers.manager import Manager
+
+from .edition import prepare_edition
 from .ingest import InvalidBook, digest, store, validate
+from .kindle import normalized
 from .ledger import Problem, event, job, now, require, reserve, transition, uid
 
 
@@ -30,6 +34,9 @@ def public(j):
         "receipt",
         "repaired",
         "delivery_ids",
+        "provider",
+        "quality",
+        "delivery_error",
     }
     return dict(
         job_id=j["id"],
@@ -58,7 +65,20 @@ def claim(db, j, category, token):
 
 
 class Library:
-    def __init__(self, ledger, clients, catalogs, mailer, url, limit=30_000_000):
+    def __init__(
+        self,
+        ledger,
+        clients,
+        catalogs,
+        mailer,
+        url,
+        limit=30_000_000,
+        *,
+        provider_key="",
+        contact="",
+        transport=None,
+    ):
+        self.manager = Manager(ledger, limit, provider_key, contact, transport)
         self.shared = {}
         self.ledger, self.clients, self.catalogs = ledger, clients, catalogs
         self.mailer, self.url, self.limit = mailer, url.rstrip("/"), limit
@@ -73,7 +93,29 @@ class Library:
 
     def catalog(self, owner):
         require(owner in self.catalogs, "provider_disabled")
-        return self.catalogs[owner]
+        self.manager.ledger = self.manager.registry.ledger = self.ledger
+        cat = self.catalogs[owner]
+        cat.manager, cat.owner = self.manager, owner
+        return cat
+
+    def default_delivery(self, owner, library):
+        """Use the reader's rules or one unambiguous Amazon account, never all devices."""
+        if not self.mailer.enabled:
+            return []
+        with self.ledger.tx() as db:
+            if db.execute(
+                """SELECT 1 FROM rules r JOIN devices d ON d.id=r.device
+                WHERE r.owner=? AND d.owner=? AND r.library=? AND r.active=1
+                AND d.enabled=1 AND d.verified IS NOT NULL""",
+                (owner, owner, library),
+            ).fetchone():
+                return None
+            rows = db.execute(
+                """SELECT id,account FROM devices WHERE owner=? AND enabled=1
+                AND verified IS NOT NULL ORDER BY verified DESC,id""",
+                (owner,),
+            ).fetchall()
+            return [rows[0]["id"]] if len({d["account"] for d in rows}) == 1 else []
 
     def devices(self, owner):
         with self.ledger.tx() as db:
@@ -163,7 +205,9 @@ class Library:
             result["request_status"] = self.catalog(owner).status(j["data"]["remote"])["status"]
         return result
 
-    def start_import(self, owner, key, library_id, result_id=None):
+    def start_import(
+        self, owner, key, library_id, result_id=None, *, destinations=None, wish=None, notice=None
+    ):
         require(
             any(
                 lib["id"] == library_id and lib["can_upload"]
@@ -177,8 +221,58 @@ class Library:
             params["result_id"] = result_id
             kind = "request" if result_id.startswith("shelfmark:") else "import"
             state = "queued"
+        if destinations is not None:
+            require(result_id and kind == "import" and len(destinations) <= 20)
+            params["destinations"] = sorted(set(destinations))
+        if notice:
+            params["notice"] = notice
+        if wish:
+            params["wish"] = wish
         with self.ledger.tx() as db:
-            j, _ = reserve(db, owner, kind, key, params, state)
+            if wish:
+                require(
+                    db.execute(
+                        "SELECT id FROM wishes WHERE owner=? AND id=? AND state='checking'",
+                        (owner, wish),
+                    ).fetchone()
+                )
+            for ident in params.get("destinations", []):
+                require(self.mailer.enabled, "delivery_disabled")
+                device(db, owner, ident)
+            j, fresh = reserve(db, owner, kind, key, params, state)
+            if fresh and notice:
+                require(result_id and kind == "import")
+                require(
+                    db.execute(
+                        """UPDATE wishes SET state='ordered',job=?
+                    WHERE owner=? AND id=? AND state='available'
+                    AND json_extract(notice,'$.result_id')=? AND json_extract(criteria,'$.library')=?""",
+                        (j["id"], owner, notice, result_id, library_id),
+                    ).rowcount,
+                    "not_found",
+                )
+            if fresh and result_id and kind == "import":
+                name = result_id.partition(":")[0]
+                source = self.catalog(owner)._source(result_id)
+                cfg, revision, _ = self.manager.registry.settings(self.catalog(owner)._sources)[
+                    name
+                ]
+                require(cfg.acquire, "provider_disabled")
+                j["data"].update(
+                    provider=name,
+                    revision=revision,
+                    provenance=dict(adapter=cfg.kind, rights=cfg.license, selected_at=now()),
+                )
+                if name != "folder":
+                    j["data"]["edition"] = source.resolve(result_id)
+
+                if claim(db, j, "offer", f"{library_id}/{result_id}"):
+                    transition(db, j, state)
+            if wish:
+                db.execute(
+                    "UPDATE wishes SET state='ordered',job=? WHERE owner=? AND id=?",
+                    (j["id"], owner, wish),
+                )
         return self.status(owner, j["id"])
 
     def receive(self, owner, ident, filename, data, *, folder=False):
@@ -186,7 +280,7 @@ class Library:
             j = job(db, owner, ident)
             require(j["kind"] == "import")
             if folder:
-                require(j["state"] == "queued" and "result_id" in j["data"])
+                require(j["state"] in ("queued", "downloading") and "result_id" in j["data"])
             else:
                 require(
                     j["state"] == "awaiting_upload" and now() - j["created"] < 900, "ticket_invalid"
@@ -194,10 +288,17 @@ class Library:
             transition(db, j, "receiving")
         fmt = Path(filename).suffix.lower()[1:]
         meta = j["data"]
-        meta.update(source="folder" if folder else "upload", sha256=digest(data))
+        meta.update(
+            source=meta.get("provider", "folder") if folder else "upload", sha256=digest(data)
+        )
         try:
             try:
-                cleaned = validate(data, fmt, self.limit)
+                if "edition" in meta:
+                    require(fmt == meta["edition"]["format"], "invalid_document")
+                if "edition" in meta and fmt == "epub":
+                    cleaned, meta["quality"] = prepare_edition(data, meta["edition"], self.limit)
+                else:
+                    cleaned = validate(data, fmt, self.limit)
             except InvalidBook:
                 store(self.ledger.root, "quarantine", data, "blocked")
                 with self.ledger.tx() as db:
@@ -205,9 +306,23 @@ class Library:
                 return public(j)
             store(self.ledger.root, "originals", data, fmt)
             store(self.ledger.root, "staging", cleaned, fmt)
-            meta.update(format=fmt, staged=digest(cleaned), repaired=data != cleaned)
+            meta.update(
+                format=fmt,
+                staged=digest(cleaned),
+                repaired=meta.get("quality", {}).get("repaired", data != cleaned),
+            )
             with self.ledger.tx() as db:
-                if claim(db, j, "import", f"{meta['library_id']}/{meta['sha256']}"):
+                quality = meta.get("quality", {})
+                if {"language_mismatch", "isbn_mismatch"}.intersection(
+                    quality.get("warnings", [])
+                ) or (
+                    "wish" in meta
+                    and quality
+                    and not meta["edition"].get("isbn")
+                    and normalized(meta["edition"]["title"]) != normalized(quality["title"])
+                ):
+                    transition(db, j, "review", "edition_mismatch")
+                elif claim(db, j, "import", f"{meta['library_id']}/{meta['sha256']}"):
                     transition(db, j, "queued")
         except OSError:
             with self.ledger.tx() as db:
@@ -227,6 +342,7 @@ class Library:
         rule=None,
         version=None,
         source=None,
+        expected_hash=None,
     ):
         require(self.mailer.enabled, "delivery_disabled")
         if test:
@@ -257,6 +373,8 @@ class Library:
                 version=version or book["last_modified"],
                 message_id=make_msgid(domain=self.mailer.sender.split("@")[-1]),
             )
+            if expected_hash:
+                data["sha256"] = expected_hash
             j, _ = reserve(db, owner, "send", key, params, "queued", data)
         return public(j)
 
@@ -329,10 +447,17 @@ class Library:
                 require(state == "approval" and now() - j["created"] < 900)
                 transition(db, j, "queued")
             elif action == "cancel":
-                require(state in ("approval", "awaiting_upload", "failed", "review", "queued"))
-                if j["kind"] == "import" and "remote" not in data and state in ("queued", "failed"):
+                require(
+                    state
+                    in ("approval", "awaiting_upload", "failed", "review", "queued", "downloading")
+                )
+                if (
+                    j["kind"] == "import"
+                    and "remote" not in data
+                    and state in ("queued", "failed", "downloading", "review")
+                ):
                     db.execute(
-                        "DELETE FROM claims WHERE job=? AND category IN ('import','epub_payload')",
+                        "DELETE FROM claims WHERE job=? AND category IN ('import','epub_payload','offer')",
                         (ident,),
                     )
                 transition(db, j, "cancelled")
@@ -354,12 +479,35 @@ class Library:
 
     def automations(self, owner, j, book):
         data = j["data"]
+        if data.get("destinations") == []:
+            return []
         if (
             not self.mailer.enabled
             or not self.can_send(owner, book)
             or "EPUB" not in book["formats"]
         ):
+            if data.get("destinations"):
+                data["delivery_error"] = "distribution_denied"
             return []
+        if "destinations" in data:
+            sent = {}
+            for ident in data["destinations"]:
+                try:
+                    with self.ledger.tx() as db:
+                        account = device(db, owner, ident)["account"]
+                    if account not in sent:
+                        sent[account] = self.send(
+                            owner,
+                            f"selected/{j['id']}/{ident}",
+                            book["id"],
+                            ident,
+                            source=data["source"],
+                            version=book["last_modified"],
+                            expected_hash=data.get("output_sha256"),
+                        )["job_id"]
+                except Problem as exc:
+                    data["delivery_error"] = exc.code
+            return list(sent.values())
         with self.ledger.tx() as db:
             rules = db.execute(
                 """SELECT r.*,d.account FROM rules r JOIN devices d ON d.id=r.device
@@ -379,6 +527,7 @@ class Library:
                 book["id"],
                 rule["device"],
                 rule=rule["id"],
+                expected_hash=data.get("output_sha256"),
                 source=data["source"],
                 version=book["last_modified"],
             )

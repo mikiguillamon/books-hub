@@ -31,7 +31,7 @@ jobs:
       - name: Validate code and production dependencies
         run: |
           make init lint test
-          node --test tests/upload.test.mjs
+          node --test tests/upload.test.mjs tests/discovery.test.mjs
           LIBRARY_TEST_SMTP_TCP=1 uv run --frozen pytest -q tests/test_smtp_transport.py
           uv export --locked --no-dev --no-emit-project -o requirements.txt
           uv run --frozen pip-audit --require-hashes -r requirements.txt

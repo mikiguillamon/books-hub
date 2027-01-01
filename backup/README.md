@@ -46,3 +46,8 @@ Ejecutar el bloque de verificación desde la raíz del proyecto. Usar el ID comp
 ## Mantenimiento
 
 La [versión estable de restic](https://github.com/restic/restic/releases/tag/v0.20.0) se compila sin cambios de código en una etapa aislada con Go 1.27.5. Se usan el módulo original y las sumas del registro público de Go. La actualización a `golang.org/x/net` 0.64.0 requiere cuatro dependencias transitivas fijadas también por suma. El binario de distribución anterior usaba una versión de Go y de `x/net` con seis hallazgos altos corregibles. Al actualizar, comprobar de nuevo versiones y sumas, analizar ambas arquitecturas y repetir copia y restauración en aislamiento. El comando `pytest -q tests/test_online_backup.py` requiere restic en PATH para incluir la prueba cifrada.
+
+
+## Proveedores y deseos
+
+La captura de `state` incluye el ledger v2, ofertas de archivo, credenciales cifradas, historial, deseos, originales y derivados. Mantén `PROVIDER_KEY` en custodia independiente. La caché de búsquedas y las estadísticas de proceso son efímeras. Ningún almacenamiento de catálogo debe reutilizar el bucket, credencial o volumen de las copias. Para el ensayo de restauración bloquea la salida de red, detén envíos y revisa los deseos antes de permitir contactos externos. Ver [migración y reversión](../docs/runbook.md#actualizar-y-revertir-la-federación).

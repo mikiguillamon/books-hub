@@ -67,3 +67,7 @@ El flujo [Library](../.github/workflows/ci.yml) valida cada PR y push a `main`, 
 5. Conservar copias externas, alertas y un punto de recuperación antes de habilitar despliegues desatendidos. Ante una regresión, suspender la promoción, seguir el [runbook](runbook.md) y revertir el cambio en `main` mediante un commit nuevo.
 
 Las ramas de despliegue usan la [API de referencias de GitHub](https://docs.github.com/en/rest/git/refs). Si las reglas bloquean su creación, autorizar únicamente al flujo de promoción. No conceder acceso de escritura a los trabajos de PR.
+
+## Actualización del puente con proveedores
+
+Lee la [secuencia de migración y retorno](runbook.md#actualizar-y-revertir-la-federación) antes de recrear el servicio. Solo el puente recibe `PROVIDER_KEY`, `PROVIDER_CONTACT` y `GUTENBERG_EPUB`. Guarda la clave como secreto literal independiente. Mantén las fuentes apagadas hasta verificar el control de acceso en ambos orígenes. Comprueba que ni el panel administrativo ni las métricas están disponibles desde el catálogo o el proxy MCP. El puente necesita DNS y HTTPS de salida hacia las fuentes aprobadas. No se abren puertos entrantes ni se cambia la red de CWA. El despliegue, DNS, pruebas de correo real y promoción requieren autorización del propietario.

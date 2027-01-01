@@ -34,6 +34,7 @@ def credentials(env):
         and reader.name not in {"guest", "admin"}
         and reader.cwa_id == 3
         and not reader.providers
+        and not reader.provider_admin
         and not reader.shared_delivery,
         "Expected one private reader",
     )

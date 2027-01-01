@@ -169,3 +169,47 @@ def test_configuration_snapshot_boundary(data, monkeypatch, folder, during):
         else:
             with pytest.raises(online.BackupError, match="changed during"):
                 capture(data)
+
+
+def test_federated_ledger_snapshot_requires_separate_key(tmp_path):
+    from cryptography.fernet import Fernet
+
+    from src.library.ledger import Ledger
+    from src.providers import ProviderError
+    from src.providers.registry import Config, Registry
+
+    root = tmp_path / "federated"
+    for folder in online.FOLDERS:
+        (root / folder).mkdir(parents=True)
+    with closing(sqlite3.connect(root / "library/metadata.db")) as db:
+        db.execute("CREATE TABLE books(id INTEGER PRIMARY KEY)")
+    key = Fernet.generate_key()
+    config = Config(
+        name="backupdemo",
+        kind="json",
+        auth="bearer",
+        endpoint="https://catalog.example.invalid/books",
+    )
+    secret = "demo-" + secrets.token_hex()
+    with closing(Ledger(root / "state")) as ledger:
+        revision = Registry(ledger, key).save(1, config, {}, secret)
+        with ledger.tx() as db:
+            db.execute("INSERT INTO preferences VALUES(1,'ca,es')")
+            db.execute("INSERT INTO wishes VALUES('demo',1,'{}',0,'paused',NULL,NULL)")
+        stream = capture(root)
+        assert secret.encode() not in stream.getvalue() and key not in stream.getvalue()
+        online.verify(stream)
+    dest = tmp_path / "recovered"
+    stream.seek(0)
+    with tarfile.open(fileobj=stream) as tar:
+        tar.extractall(dest, filter="data")
+    with closing(Ledger(dest / "state")) as copy:
+        assert Registry(copy, key).check_revision(config, revision) == secret
+        with pytest.raises(ProviderError, match="credential_required"):
+            Registry(copy, Fernet.generate_key()).check_revision(config, revision)
+        with copy.tx() as db:
+            assert (
+                db.execute("SELECT languages FROM preferences WHERE owner=1").fetchone()[0]
+                == "ca,es"
+            )
+            assert db.execute("SELECT state FROM wishes WHERE owner=1").fetchone()[0] == "paused"

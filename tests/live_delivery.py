@@ -8,14 +8,17 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock
 
+import httpx
 from starlette.testclient import TestClient
 
 from src.app import Identity, build
 from src.library.cwa import CWA
+from src.library.edition import prepare_edition, reading_fingerprint
 from src.library.ledger import Ledger, uid
 from src.library.service import Library
 from src.library.worker import Worker
 from src.providers import Catalog, ProviderError
+from src.providers.registry import Config
 from tests.epub_sample import synthetic
 from tests.live_cwa import URL, preflight, require
 
@@ -78,6 +81,92 @@ def approved_import(lib, worker, owner, device, call):
     else:
         raise SystemExit("disabled source still available")
     require(len(client.search(title, library_id=target)["items"]) == 1, "catalog unavailable")
+
+
+def federated_import(lib, worker, owner, device, form):
+    """Simulated OPDS, actual reader client, CWA storage and delivery to memory."""
+    client = lib.clients[owner]
+    target = next(x["id"] for x in client.libraries() if x["kind"] == "own")
+    title = "Ensayo federado de lectura"
+    content = synthetic(title, "federated")
+    if existing := client.search(title, library_id=target)["items"]:
+        [book] = existing
+        original = client.download(book["id"], "EPUB", lib.limit)
+        validated, meta = prepare_edition(original, {}, lib.limit)
+        require(
+            validated == original
+            and reading_fingerprint(validated) == reading_fingerprint(content)
+            and meta["title"] == title
+            and meta["language"] == "es"
+            and meta["author"] == "Taller Sintético",
+            "Catalog edition differs",
+        )
+        print("OK verified existing federated edition and payload")
+        return
+
+    def fixture(request):
+        require(request.url.host == "feed.example.invalid", "unexpected feed")
+        if request.url.path == "/demo.epub":
+            return httpx.Response(200, content=content)
+        return httpx.Response(
+            200,
+            json={
+                "publications": [
+                    {
+                        "metadata": {"title": title, "language": "es", "author": "Taller"},
+                        "links": [
+                            {
+                                "rel": "http://opds-spec.org/acquisition/open-access",
+                                "type": "application/epub+zip",
+                                "href": "demo.epub",
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+
+    lib.manager.transport = httpx.MockTransport(fixture)
+    lib.manager.registry.save(
+        owner,
+        Config(
+            name="demo",
+            kind="opds2",
+            endpoint="https://feed.example.invalid/search",
+            acquire=True,
+            license="Synthetic",
+        ),
+        {},
+    )
+    page = form("search", source="catalog", query=title)
+    result_id = re.search(r'name="result_id" value="(demo:[a-f0-9]+)"', page)[1]
+    count = lib.mailer.send.call_count
+    form("choose_book", result_id=result_id, library_id=target, destinations=device)
+    with lib.ledger.tx() as db:
+        ident = db.execute(
+            "SELECT id FROM jobs WHERE owner=? AND json_extract(data,'$.provider')='demo'", (owner,)
+        ).fetchone()[0]
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if not worker.tick():
+            time.sleep(0.5)
+        status = lib.status(owner, ident)
+        if status["state"] == "ready":
+            break
+        require(
+            status["state"] in ("queued", "processing"),
+            "federated import failed: " + str(status["error"]),
+        )
+    else:
+        raise SystemExit("federated timeout")
+    [delivery] = status["delivery_ids"]
+    require(
+        worker.tick() and lib.status(owner, delivery)["state"] == "smtp_accepted",
+        "missing selected delivery",
+    )
+    require(lib.mailer.send.call_count == count + 1, "duplicate delivery")
+    require(len(client.search(title, library_id=target)["items"]) == 1, "missing edition")
+    print("OK simulated OPDS, private panel, CWA, selected device in memory")
 
 
 def main():
@@ -150,6 +239,9 @@ def main():
                 "content mismatch",
             )
             approved_import(lib, worker, owner, device, call)
+            session.headers["Origin"] = BASE
+            federated_import(lib, worker, owner, device, form)
+        lib.manager.close()
         ledger.close()
         client.close()
     print("OK panel verification, MCP 2025-11-25, CWA EPUB, in-memory delivery, replay")

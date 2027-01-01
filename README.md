@@ -8,7 +8,7 @@ Catálogo privado en Calibre-Web Automated, solicitudes en Shelfmark y un servic
 
 Con el [acceso integrado](docs/infra.md#una-sola-sesión-de-lector), inicia sesión en la biblioteca, entra en **Añadir libros y Kindle**, elige los archivos y pulsa **Añadir a mi biblioteca**. Cuando aparezca **En biblioteca** puedes abrir el libro directamente. El envío automático requiere una regla activa y un dispositivo verificado.
 
-Puedes [buscar libros](docs/providers.md) sin salir de tu cuenta de lector. Para las próximas importaciones, [activa el envío automático a tu Kindle](docs/kindle-onboarding.md#activar-todos-los-envíos-a-un-kindle) con el código del documento de prueba.
+Puedes [buscar ediciones y traducciones](docs/federation.md), guardar deseos e importar EPUB autorizados sin salir de tu cuenta de lector. La administración de fuentes se mantiene en el panel privado. Consulta el [inventario de catálogos](docs/provider-inventory.md) para saber cuáles ofrecen solo metadatos. Para las próximas importaciones, [activa el envío automático a tu Kindle](docs/kindle-onboarding.md#activar-todos-los-envíos-a-un-kindle) con el código del documento de prueba.
 
 ## Arranque local
 
@@ -18,7 +18,7 @@ Necesitas Docker Engine con BuildKit, Compose v2 o posterior, Git, Make, Node.js
 make init
 make dev
 make lint test live
-node --test tests/upload.test.mjs
+node --test tests/upload.test.mjs tests/discovery.test.mjs
 ```
 
 - Ejecuta `make init` una sola vez por entorno limpio. Crea un `.env` privado con contraseñas y claves aleatorias y prepara `.data`. Nunca sustituyas ese archivo si los datos ya existen. En Linux con UID distinto de 1000, asigna al UID y GID 1000 los ocho directorios de montaje indicados en [arquitectura](docs/architecture.md) antes de arrancar. La CI incluye el ejemplo.

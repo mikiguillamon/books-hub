@@ -1,3 +1,4 @@
+import json
 import logging
 import random
 import threading
@@ -6,8 +7,9 @@ import time
 from src.providers import ProviderError
 
 from .cwa import CWAError
+from .edition import prepare_edition, reading_fingerprint
 from .ingest import InvalidBook, digest, store, validate
-from .kindle import check_attachment, payload_id, useful_title
+from .kindle import check_attachment, normalized, payload_id, useful_title
 from .ledger import Problem, job, now, require, transition
 from .mail import attachment_title
 from .service import claim, device, matches
@@ -23,21 +25,46 @@ class Worker:
         self.heartbeat = time.monotonic()
         self.ready = lambda: True
 
+    def background(self, fn, interval):
+        while not self.stop.is_set():
+            try:
+                if not fn():
+                    self.stop.wait(interval)
+            except Exception:
+                logging.error("background_tick_failed")
+                self.stop.wait(interval)
+
     def run(self):
+        from .wishes import Wishlist
+
+        # These two lanes may only perform replayable reads, admission and queue writes.
+        readers = [
+            threading.Thread(
+                target=self.background, args=(lambda: self.tick("download"), 1), daemon=True
+            ),
+            threading.Thread(
+                target=self.background, args=(Wishlist(self.lib).tick, 15), daemon=True
+            ),
+        ]
+        for thread in readers:
+            thread.start()
         while not self.stop.is_set():
             try:
                 self.heartbeat = time.monotonic()
-                if not self.ready() or not self.tick():
+                if not self.ready() or not self.tick("effects"):
                     self.stop.wait(1)
             except Exception:
                 logging.error("worker_tick_failed")
                 self.stop.wait(5)
 
+        for thread in readers:
+            thread.join()
+
     def finish(self, j, state, error=None, delay=0):
         with self.ledger.tx() as db:
             transition(db, j, state, error, delay)
 
-    def tick(self):
+    def tick(self, lane="all"):
         with self.ledger.tx() as db:
             db.execute(
                 "UPDATE jobs SET state='cancelled',error='expired' WHERE state IN ('approval','awaiting_upload') AND created<=?",
@@ -45,8 +72,10 @@ class Worker:
             )
             row = db.execute(
                 """SELECT owner,id FROM jobs WHERE state IN ('queued','processing')
-               AND due<=? ORDER BY due,created,rowid LIMIT 1""",
-                (now(),),
+               AND due<=? AND (?='all' OR ?=CASE WHEN kind='import'
+                AND json_extract(data,'$.result_id') IS NOT NULL AND json_extract(data,'$.staged') IS NULL
+                THEN 'download' ELSE 'effects' END) ORDER BY due,created,rowid LIMIT 1""",
+                (now(), lane, lane),
             ).fetchone()
             if not row:
                 return False
@@ -55,13 +84,14 @@ class Worker:
             folder = (
                 j["kind"] == "import" and "result_id" in j["data"] and "staged" not in j["data"]
             )
-            if not folder:
-                transition(db, j, "processing")
+            transition(db, j, "downloading" if folder else "processing")
         owner = j["owner"]
         try:
             require(owner in self.lib.clients, "identity_disabled")
             if folder:
+                self.check_provider(j)
                 filename, data = self.lib.catalog(owner).acquire(j["data"]["result_id"])
+                self.check_provider(j)
                 self.lib.receive(owner, j["id"], filename, data, folder=True)
             elif j["kind"] == "import":
                 self.ingest(j)
@@ -74,6 +104,7 @@ class Worker:
                 current = job(db, owner, j["id"])
                 if current["state"] in (
                     "queued",
+                    "downloading",
                     "receiving",
                     "processing",
                     "submitting",
@@ -101,6 +132,20 @@ class Worker:
                         transition(db, current, "uncertain" if ambiguous else "failed", error)
         return True
 
+    def check_provider(self, j):
+        d = j["data"]
+        if "result_id" in d:
+            cat = self.lib.catalog(j["owner"])
+            name = d["result_id"].partition(":")[0]
+            cfg = self.lib.manager.registry.settings(cat._sources).get(name)
+            require(
+                cfg
+                and cfg[0].enabled
+                and cfg[0].acquire
+                and cfg[1] == d.get("revision", "initial"),
+                "provider_disabled",
+            )
+
     def ingest(self, j):
         owner, d = j["owner"], j["data"]
         client = self.lib.clients[owner]
@@ -109,11 +154,17 @@ class Worker:
             raw = path.read_bytes()
             require(digest(raw) == d["staged"], "storage_integrity")
             if d["format"] == "epub":
-                token = f"{d['library_id']}/{payload_id(raw)}"
+                if "edition" in d:
+                    d["reading_hash"] = reading_fingerprint(raw)
+                d["payload"] = payload_id(raw)
+                token = f"{d['library_id']}/{d['payload']}"
                 with self.ledger.tx() as db:
                     if not claim(db, j, "epub_payload", token):
                         return
-            self.finish(j, "submitting")
+            with self.ledger.tx() as db:
+                self.check_provider(j)
+                d["submitted_at"] = now()
+                transition(db, j, "submitting")
             d["remote"] = client.upload(path, d["library_id"])
             return self.finish(j, "processing", delay=3)
         result = client.upload_status(d["remote"])
@@ -134,7 +185,42 @@ class Worker:
             return self.finish(j, "review", "check_metadata")
         if "EPUB" not in book["formats"]:
             return self.finish(j, "review", "conversion_required")
+        d["conversion_seconds"] = max(0, now() - d.get("submitted_at", j["created"]))
+        if "edition" in d:
+            try:
+                original = client.download(book["id"], "EPUB", self.lib.limit)
+                content, output = prepare_edition(original, {}, self.lib.limit)
+                if d["format"] == "epub":
+                    mismatch = reading_fingerprint(content) != d.get("reading_hash") or any(
+                        output[k] != d["quality"][k]
+                        for k in ("isbn", "language", "title", "author")
+                    )
+                else:
+                    # For a conversion bind to the upload ticket and recheck the selected edition.
+                    edition = d["edition"]
+                    mismatch = normalized(output["title"]) != normalized(edition["title"]) or any(
+                        edition.get(k) and output[k] and output[k] != edition[k]
+                        for k in ("language", "isbn")
+                    )
+                    d["quality"] = output
+                if content != original or mismatch:
+                    return self.finish(j, "review", "edition_mismatch")
+                check_attachment(content, book)
+                d["output_sha256"] = digest(content)
+            except (Problem, InvalidBook) as exc:
+                return self.finish(j, "review", exc.code)
+            if not output["toc"] or not d["quality"]["toc"]:
+                return self.finish(j, "review", "check_toc")
         d["delivery_ids"] = self.lib.automations(owner, j, book)
+        logging.getLogger("uvicorn.error").info(
+            json.dumps(
+                dict(
+                    event="import_ready",
+                    elapsed_s=now() - j["created"],
+                    conversion_s=d["conversion_seconds"],
+                )
+            )
+        )
         self.finish(j, "ready")
 
     def deliver(self, j):

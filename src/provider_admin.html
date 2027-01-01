@@ -1,0 +1,40 @@
+{% macro configure(cfg=none,revision='',secret=false) %}
+<form method="post" action="/control#providers" autocomplete="off">{{hidden('provider_save')}}
+<input type="hidden" name="revision" value="{{revision}}">
+<div class="fields">
+<label>Identificador<input name="name" required pattern="[a-z][a-z0-9_\-]{1,31}" placeholder="coleccion" value="{{cfg.name if cfg}}" {{'readonly' if cfg}}></label>
+<label>Adaptador<select name="kind">{% for k,m in manifests.items() if (not cfg and k not in ['shelfmark','folder']) or (cfg and cfg.kind==k) %}<option value="{{k}}">{{m.label}} · {{k}}</option>{% endfor %}</select></label>
+<label>URL HTTPS sin consulta<input type="url" name="endpoint" placeholder="https://catalog.example.org/feed" value="{{cfg.endpoint if cfg}}"></label>
+<label>Consulta<select name="mode"><option value="search">Búsqueda paginada</option><option value="feed" {{'selected' if cfg and cfg.mode=='feed'}}>Catálogo fijo</option></select></label>
+<label>Prioridad · menor primero<input type="number" name="priority" min="0" max="999" value="{{cfg.priority if cfg else 100}}"></label>
+<label>Espera máxima (s)<input type="number" name="timeout" min="2" max="30" value="{{cfg.timeout if cfg else 10}}"></label>
+<label>Intervalo mínimo (s)<input type="number" name="interval" min="1" max="3600" value="{{cfg.interval if cfg else 1}}"></label>
+<label>Idiomas<input name="languages" value="{{cfg.languages if cfg}}" placeholder="es,ca,en"></label>
+<label>Formatos<input name="formats" value="{{cfg.formats if cfg}}" placeholder="epub"></label>
+<label>Autenticación<select name="auth">{% for kind in ['none','bearer','basic','s3'] %}<option {{'selected' if cfg and cfg.auth==kind}}>{{kind}}</option>{% endfor %}</select></label>
+<label>Credencial {{'· guardada' if secret}}<input type="password" name="credential" autocomplete="new-password" placeholder="{{'En blanco para conservar' if secret else 'Opcional'}}"></label>
+<label>Referencia de autorización<input name="license" maxlength="160" value="{{cfg.license if cfg}}"></label>
+<label>Título para URL directa<input name="title" value="{{cfg.title if cfg}}"></label>
+<label>Autor para URL directa<input name="author" value="{{cfg.author if cfg}}"></label></div>
+<label class="option"><input type="checkbox" name="enabled" {{'checked' if cfg and cfg.enabled}}>Activo</label>
+<label class="option"><input type="checkbox" name="acquire" {{'checked' if cfg and cfg.acquire}}>Adquisición autorizada para los lectores</label>
+<label class="option"><input type="checkbox" name="scheduled" {{'checked' if cfg and cfg.scheduled}}>Permitir consultas periódicas</label>
+<button>Guardar fuente</button></form>
+{% endmacro %}
+<section id="providers"><h2>Proveedores</h2>
+<p>Elige solo catálogos y permisos válidos para todos los lectores habilitados. Guardar invalida los resultados anteriores y las autorizaciones automáticas asociadas.</p>
+{% if not has_key %}<aside>Configura PROVIDER_KEY antes de guardar credenciales.</aside>{% endif %}
+{% if probe is defined %}<p role="status">Prueba correcta · {{probe}} resultados o archivos verificados.</p>{% endif %}
+{% for name,(cfg,revision,secret) in settings.items() %}
+{% set s=stats.get(name,{}) %}
+<details><summary><strong>{{name}}</strong> · {{manifests[cfg.kind].label}} · {{'Desactivado' if not cfg.enabled else ('Disponible' if s.healthy else ('Sin respuesta reciente' if s else 'Sin comprobar'))}}</summary>
+<p>Contrato v{{manifests[cfg.kind].version}} · {{manifests[cfg.kind].capabilities|join(', ')}}</p>
+<p>{{s.calls or 0}} consultas · {{s.success or 0}} correctas · {{s.errors or 0}} errores · {{s.cache_hits or 0}} en caché · {{s.latency_ms or 0}} ms · {{s.provider_limit or 0}} limitadas · {{s.retries or 0}} reintentos</p>
+<small>Último éxito {{s.last_success|utc}} · Último error {{s.last_error or '—'}} {{s.last_failure|utc}}</small>
+{% if cfg.enabled %}<form method="post" action="/control#providers">{{hidden('provider_test')}}<input type="hidden" name="name" value="{{name}}"><label>Buscar para probar<input name="query" placeholder="Cervantes" maxlength="160"></label><button>{{'Validar EPUB' if cfg.kind=='direct' else 'Probar conexión y búsqueda'}}</button></form>{% endif %}
+<form method="post">{{hidden('provider_clear')}}<input type="hidden" name="name" value="{{name}}"><button class="quiet">Vaciar caché</button></form>
+{{configure(cfg,revision,secret)}}</details>
+{% endfor %}
+<details><summary>Añadir proveedor</summary>
+<small>Open Library y Gutenberg usan como identificador el nombre del adaptador y dejan vacía la URL. Para Gutendex usa https://gutendex.com/books/ y para Internet Archive https://archive.org/advancedsearch.php. El modo de búsqueda OPDS y JSON utiliza q y page. El catálogo fijo filtra la primera página localmente. Para Basic usa usuario y contraseña separados por dos puntos.</small>
+{{configure()}}</details></section>

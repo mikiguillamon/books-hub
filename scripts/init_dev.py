@@ -5,6 +5,8 @@ import os
 import secrets
 from pathlib import Path
 
+from cryptography.fernet import Fernet
+
 
 def secret():
     return secrets.token_urlsafe(36)
@@ -21,6 +23,7 @@ def main():
             read=secret(),
             write=secret(),
             providers=True,
+            provider_admin=i == 1,
         )
         for i in (1, 2)
     ]
@@ -31,6 +34,7 @@ def main():
         "DATA_ROOT": str(base),
         "PANEL_URL": "http://127.0.0.1:18080",
         "SHELFMARK_API_KEY": secret(),
+        "PROVIDER_KEY": Fernet.generate_key().decode(),
         "APPROVED_FOLDER": "true",
         "DELIVERY_ENABLED": "false",
     }

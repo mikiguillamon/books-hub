@@ -28,6 +28,7 @@ from .library.service import Library
 from .library.worker import Worker
 from .mcp.tools import application
 from .providers import Catalog, ProviderError
+from .providers import panel as discovery
 
 
 class Identity(BaseModel):
@@ -41,6 +42,7 @@ class Identity(BaseModel):
         default=None, min_length=32, max_length=128, pattern="^[a-zA-Z0-9_-]+$"
     )
     providers: bool = False
+    provider_admin: bool = False
     shared_delivery: list[int] = Field(default_factory=list, max_length=100)
 
 
@@ -96,7 +98,9 @@ class Panel:
         self.lib, self.keys, self.names = lib, keys, names
         self.catalog = catalog
         self.sessions = {}
+        self.admins = set()
         self.forms = asyncio.Semaphore(2)
+        self.actions = asyncio.Semaphore(8)
         self.origin = urlsplit(lib.url)
         require(
             self.origin.scheme == "https"
@@ -111,11 +115,13 @@ class Panel:
         )
         self.secure = self.origin.scheme == "https"
         self.cookie = "__Host-library" if self.secure else "library_dev"
-        self.template = Environment(
-            loader=FileSystemLoader(Path(__file__).parent), autoescape=True
-        ).get_template("panel.html")
+        templates = Environment(loader=FileSystemLoader(Path(__file__).parent), autoescape=True)
+        templates.filters["utc"] = lambda value: (
+            time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(value)) if value else "—"
+        )
+        self.template = templates.get_template("panel.html")
 
-    def snapshot(self, owner, page):
+    def snapshot(self, owner, page, admin=False):
         with self.lib.ledger.tx() as db:
             accounts = db.execute("SELECT * FROM accounts WHERE owner=?", (owner,)).fetchall()
             rules = db.execute(
@@ -146,19 +152,25 @@ class Panel:
             shelves=shelves,
             offline=offline,
             delivery=self.lib.mailer.enabled,
-            providers=self.lib.catalogs[owner].capabilities() if owner in self.lib.catalogs else {},
+            **(
+                discovery.context(self.lib, owner, admin)
+                if owner in self.lib.catalogs
+                else dict(providers={})
+            ),
         )
 
-    def perform(self, owner, form, filedata):
+    def perform(self, owner, form, filedata, admin=False):
         action = form["action"]
+        if action in discovery.ADMIN:
+            require(admin and owner in self.admins)
+            return discovery.administer(self.lib, owner, form)
+        if action in discovery.READER:
+            return discovery.reader_action(self.lib, owner, form)
         if action == "search":
             query = form["query"].strip()
             require(0 < len(query) <= 160 and query.isprintable(), "invalid_query")
             if form["source"] == "catalog":
-                cursor = int(form.get("cursor", "0"))
-                return dict(
-                    query=query, results=self.lib.catalog(owner).search(query, cursor=cursor)
-                )
+                return discovery.reader_action(self.lib, owner, form)
             # The reader chooses a site before leaving Books. No server-side fetch,
             # external cookies, API keys, or automatic forwarding to either site.
             require(form["source"] == "links", "invalid_input")
@@ -175,8 +187,25 @@ class Panel:
         if action == "choose_book":
             result_id = form["result_id"]
             require(isinstance(result_id, str) and 1 <= len(result_id) <= 180, "invalid_input")
-            self.lib.catalog(owner).resolve(result_id)
-            return self.lib.start_import(owner, form["key"], int(form["library_id"]), result_id)
+            dest = discovery.selections(form, "destinations")
+            library_id = int(form["library_id"])
+            if result_id.startswith("shelfmark:"):
+                require(not dest)
+                dest = None
+            elif form.get("library_only"):
+                dest = []
+            elif not dest and not form.get("explicit"):
+                dest = self.lib.default_delivery(owner, library_id)
+            if result_id.startswith(("folder:", "shelfmark:")):
+                self.lib.catalog(owner).resolve(result_id)
+            return self.lib.start_import(
+                owner,
+                form["key"],
+                library_id,
+                result_id,
+                destinations=dest,
+                notice=form.get("wish"),
+            )
         if action == "progress":
             ids = form["ids"].split(",")
             require(1 <= len(ids) <= 50 and all(map(uid_safe, ids)), "invalid_input")
@@ -246,6 +275,7 @@ class Panel:
             cookie = request.cookies.get(self.cookie)
             session = self.sessions.get(cookie)
         error = None
+        admin = bool(session and not integrated and session[0] in self.admins)
         search = {}
         if request.method == "POST":
             try:
@@ -254,9 +284,15 @@ class Panel:
                     or int(request.headers["content-length"]) > 1024
                 ):
                     return PlainTextResponse("Acceso restringido", 401)
+                small = (
+                    request.headers.get("content-type", "").split(";")[0]
+                    == "application/x-www-form-urlencoded"
+                )
+                if small and int(request.headers["content-length"]) > 65536:
+                    return PlainTextResponse("Formulario demasiado grande", 413)
                 async with (
-                    self.forms,
-                    request.form(max_files=1, max_fields=16, max_part_size=8192) as form,
+                    self.actions if small else self.forms,
+                    request.form(max_files=1, max_fields=64, max_part_size=8192) as form,
                 ):
                     redirect = RedirectResponse("/control", 303)
                     if integrated and form["action"] in ("login", "logout"):
@@ -297,7 +333,35 @@ class Panel:
                     if form["action"] == "upload":
                         filedata = await form["file"].read(self.lib.limit + 1)
                         require(0 < len(filedata) <= self.lib.limit, "file_size")
-                    result = await run_in_threadpool(self.perform, session[0], form, filedata)
+                    require(
+                        all(
+                            isinstance(value, str) or (key == "file" and form["action"] == "upload")
+                            for key, value in form.multi_items()
+                        ),
+                        "invalid_input",
+                    )
+                    require(
+                        len(form.multi_items()) <= 64
+                        and all(len(v) <= 8192 for v in form.values() if isinstance(v, str)),
+                        "invalid_input",
+                    )
+                    result = await run_in_threadpool(
+                        self.perform, session[0], form, filedata, admin
+                    )
+                    if form["action"] in ("discover", "poll", "stop_search"):
+                        if form["action"] == "poll" and not result.get("cancelled"):
+                            fragment = self.template.environment.get_template("results.html")
+                            info = await run_in_threadpool(
+                                discovery.context, self.lib, session[0], False
+                            )
+                            result = {
+                                "done": result["done"],
+                                "next_cursor": result["next_cursor"],
+                                "html": fragment.render(
+                                    results=result, csrf=session[1], key=uid(), **info
+                                ),
+                            }
+                        return JSONResponse(result, headers={"Cache-Control": "no-store"})
                     if (
                         form["action"] in ("progress", "upload")
                         and request.headers.get("accept") == "application/json"
@@ -308,7 +372,13 @@ class Panel:
                             result,
                             headers={"Cache-Control": "no-store"},
                         )
-                    if form["action"] == "search":
+                    if form["action"] == "provider_test":
+                        search = result
+                    elif form["action"] in discovery.ADMIN:
+                        redirect.headers["location"] = "/control#providers"
+                    elif form["action"] in discovery.READER:
+                        redirect.headers["location"] = "/control#wishes"
+                    elif form["action"] == "search":
                         search = result
                     elif form["action"] in (
                         "account",
@@ -333,7 +403,7 @@ class Panel:
         if session:
             raw = request.query_params.get("page", "1")
             page = max(1, int(raw)) if raw.isdecimal() and len(raw) <= 6 else 1
-            ctx = await run_in_threadpool(self.snapshot, session[0], page)
+            ctx = await run_in_threadpool(self.snapshot, session[0], page, admin)
             ctx["page"] = page
             ctx.update(
                 name=self.names[session[0]],
@@ -397,6 +467,7 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
             )
     catalog = CatalogSession(books_origin, cwa_cookie, names) if books_origin else None
     panel = Panel(lib, keys, names, catalog)
+    panel.admins = {u.cwa_id for u in users if u.provider_admin and u.providers}
     if catalog:
         require(catalog.host != panel.origin.netloc, "duplicate_panel_host")
         # Library generates upload links. Panel retains its private origin.
@@ -422,7 +493,9 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
         return JSONResponse({"ok": ok}, 200 if ok else 503)
 
     def metrics(request):
-        return JSONResponse(lib.ledger.metrics())
+        return JSONResponse(
+            dict(lib.ledger.metrics(), providers=lib.manager.metrics(), **lib.ledger.activity())
+        )
 
     routes = [
         Route("/control", panel.handle, methods=["GET", "POST"]),
@@ -443,6 +516,7 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
                 if run_worker:
                     worker.stop.set()
                     await run_in_threadpool(worker.thread.join)
+                    await run_in_threadpool(lib.manager.close)
                     for client in lib.clients.values():
                         client.close()
                     lib.ledger.close()
@@ -478,8 +552,16 @@ def create_app():
         if u.providers
     }
     lib = Library(
-        Ledger(Path("/state")), clients, catalogs, Mailer(), os.environ["PANEL_URL"], limit
+        Ledger(Path("/state")),
+        clients,
+        catalogs,
+        Mailer(),
+        os.environ["PANEL_URL"],
+        limit,
+        provider_key=os.getenv("PROVIDER_KEY", ""),
+        contact=os.getenv("PROVIDER_CONTACT", ""),
     )
+    lib.manager.registry.gutenberg_epub = os.getenv("GUTENBERG_EPUB") == "true"
     return build(
         lib,
         users,

@@ -1,0 +1,25 @@
+{% if results.unavailable %}<aside role="status">No se pudo consultar {{results.unavailable|length}} de las fuentes. Puedes repetir la búsqueda en unos minutos.</aside>{% endif %}
+{% for group in results.groups %}
+<article class="work"><h3>{{group.title}}</h3><small>{{group.author or 'Autor sin identificar'}} · {{group.editions|length}} {{'edición' if group.editions|length==1 else 'ediciones'}}</small>
+{% for edition in group.editions %}
+{% for item in edition.offers %}
+{% set source=item.result_id.split(':')[0] %}
+<div class="row"><div>
+{% if item.title!=group.title %}<strong>{{item.title}}</strong><br>{% endif %}
+<strong>{{{'es':'Castellano','en':'Inglés','ca':'Catalán'}.get(edition.language,edition.language|upper or 'Idioma sin indicar')}}</strong>
+{% if item.translator %} · Trad. {{item.translator}}{% endif %}
+{% for part in [item.publisher,item.year,item.edition] if part %} · {{part}}{% endfor %}
+{% if edition.approximate %} · Coincidencia aproximada{% endif %}<br>
+<small>{{provider_labels.get(source,source)}} · {{item.format|upper if item.format else ('Solicitud' if item.action=='request' else 'Solo ficha')}} · Ficha al {{edition.quality}} %{% if edition.isbn %} · ISBN {{edition.isbn}}{% endif %}</small>
+{% if item.license %}<br><small>{{item.license}}</small>{% endif %}</div>
+{% if item.action=='visit' %}<a href="{{item.url}}" target="_blank" rel="noopener noreferrer nofollow">Ver ficha ↗</a>
+{% elif item.action in ('request','acquire') %}
+<form class="selection" method="post" action="/control"><input type="hidden" name="action" value="choose_book"><input type="hidden" name="csrf" value="{{csrf}}">
+<input type="hidden" name="result_id" value="{{item.result_id}}"><input type="hidden" name="key" value="{{key}}-{{item.result_id}}">
+{% if libselect is defined %}{{libselect()}}{% if item.action=='acquire' %}{{dispatch(source)}}{% endif %}{% endif %}
+<button data-source="{{source}}" data-op="{{item.action}}">{{'Solicitar para revisión' if item.action=='request' else ('Añadir y enviar a Kindle' if kindle_ready else 'Añadir a mi biblioteca')}}</button></form>
+{% endif %}
+{% if languages is defined %}<button type="button" class="quiet save-wish" data-title="{{item.title[:160]}}" data-isbn="{{edition.isbn}}" data-lang="{{edition.language}}" data-source="{{source}}" data-external="{{item.external_id or ''}}">Guardar en deseos</button>{% endif %}
+</div>
+{% endfor %}{% endfor %}</article>
+{% else %}{% if results.done %}<p>No hay ediciones que coincidan. Prueba con menos filtros{% if languages is defined %} o <a href="#wishes">guarda el libro en deseos</a>{% endif %}.</p>{% endif %}{% endfor %}

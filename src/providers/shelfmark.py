@@ -9,6 +9,7 @@ from time import monotonic
 import httpx
 
 from .base import PAGE_SIZE, Item, Provider, ProviderError
+from .normalize import normalize_language
 
 ORIGIN = "http://shelfmark:8084/api/"
 MAX_JSON = 2 * 1024 * 1024
@@ -156,9 +157,11 @@ class Shelfmark(Provider):
         if not isinstance(data, dict) or not isinstance(data.get("books"), list):
             raise ProviderError("provider_unavailable")
         items = [self._item(book) for book in data["books"][:PAGE_SIZE]]
-        return [i for i in items if not language or language == i["language"]], data.get(
-            "has_more"
-        ) is True
+        return [
+            i
+            for i in items
+            if not language or normalize_language(language) == normalize_language(i["language"])
+        ], data.get("has_more") is True
 
     def resolve(self, result_id: str) -> Item:
         identifier = self._verify("book", result_id)
@@ -169,8 +172,10 @@ class Shelfmark(Provider):
             raise ProviderError("result_not_found")
         return item
 
-    def request(self, result_id: str) -> dict[str, str]:
+    def request(self, result_id: str, *, authorize=None) -> dict[str, str]:
         item = self.resolve(result_id)
+        if authorize:
+            authorize(item)
         if not self._accepts_requests() or not item["author"]:
             raise ProviderError("provider_refused")
         payload = {

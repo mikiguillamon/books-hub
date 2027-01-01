@@ -28,6 +28,8 @@ class Catalog:
     ):
         if not scope or not 0 < timeout <= 60 or max_bytes <= 0:
             raise ProviderError("invalid_provider_config")
+        self.manager = None
+        self.transport = transport
         self._sources: dict[str, Provider] = {}
         for name in public_catalogs:
             self._sources[name] = PublicCatalog(name, timeout, transport)
@@ -38,25 +40,32 @@ class Catalog:
                 shelfmark_key, metadata_provider, scope, timeout, transport
             )
 
+    def active(self):
+        if self.manager:
+            return {n: v[0] for n, v in self.manager.sources(self).items()}
+        return self._sources
+
     def _source(self, ticket: str) -> Provider:
-        source = self._sources.get(ticket.partition(":")[0])
+        source = self.active().get(ticket.partition(":")[0])
         if not source:
             raise ProviderError("provider_disabled")
         return source
 
     def capabilities(self) -> dict[str, tuple[str, ...]]:
-        return {name: provider.capabilities for name, provider in self._sources.items()}
+        return {name: provider.capabilities for name, provider in self.active().items()}
 
     def health(self) -> dict[str, bool]:
         results = {}
-        for name, provider in self._sources.items():
+        for name, provider in self.active().items():
             try:
-                results[name] = provider.health()
+                results[name] = self.manager.healthy(name) if self.manager else provider.health()
             except ProviderError:
                 results[name] = False
         return results
 
     def search(self, query: str, language: str | None = None, formats=(), cursor: int = 0) -> dict:
+        if self.manager:
+            return self.manager.start(self, query, language, formats, cursor).result(block=True)
         if not self._sources:
             raise ProviderError("provider_disabled")
         if (
@@ -72,7 +81,7 @@ class Catalog:
         if wanted - FORMATS:
             raise ProviderError("invalid_query")
         items, unavailable, more = [], [], False
-        for name, provider in self._sources.items():
+        for name, provider in self.active().items():
             try:
                 results, has_more = provider.search(query.strip(), language, wanted, cursor)
                 items.extend(results)
@@ -86,13 +95,36 @@ class Catalog:
         }
 
     def resolve(self, result_id: str) -> Item:
-        return self._source(result_id).resolve(result_id)
+        item = self._source(result_id).resolve(result_id)
+        if self.manager:
+            cfg = self.manager.registry.settings(self._sources)[result_id.partition(":")[0]][0]
+            if (
+                not cfg.enabled
+                or not cfg.allows(item)
+                or (item["action"] == "acquire" and not cfg.acquire)
+            ):
+                raise ProviderError("provider_disabled")
+        return item
 
     def acquire(self, result_id: str) -> tuple[str, bytes]:
-        return self._source(result_id).acquire(result_id)
+        source = self._source(result_id)
+        if self.manager:
+            self.resolve(result_id)
+            return self.manager.call(result_id.partition(":")[0], lambda: source.acquire(result_id))
+        return source.acquire(result_id)
 
     def request(self, result_id: str) -> dict[str, str]:
-        return self._source(result_id).request(result_id)
+        source = self._source(result_id)
+        if self.manager and isinstance(source, Shelfmark):
+            cfg, revision, _ = self.manager.registry.settings(self._sources)["shelfmark"]
+
+            def authorize(item):
+                self.manager.registry.check_revision(cfg, revision)
+                if not cfg.allows(item):
+                    raise ProviderError("provider_disabled")
+
+            return source.request(result_id, authorize=authorize)
+        return source.request(result_id)
 
     def status(self, job_id: str) -> dict[str, str]:
         return self._source(job_id).status(job_id)

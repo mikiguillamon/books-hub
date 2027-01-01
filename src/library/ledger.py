@@ -32,7 +32,21 @@ CREATE TABLE IF NOT EXISTS claims(
  PRIMARY KEY(owner,category,token));
 CREATE TABLE IF NOT EXISTS audit(
  id INTEGER PRIMARY KEY, owner INTEGER, object TEXT, event TEXT, at INTEGER);
-PRAGMA user_version=1;
+"""
+
+FEDERATION = """
+CREATE TABLE IF NOT EXISTS providers(
+ name TEXT PRIMARY KEY, config TEXT NOT NULL, secret BLOB, revision TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS offers(
+ owner INTEGER NOT NULL, ticket TEXT NOT NULL, provider TEXT NOT NULL, revision TEXT NOT NULL,
+ item TEXT NOT NULL, path TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(owner,ticket));
+CREATE INDEX IF NOT EXISTS offer_expiry ON offers(expires);
+CREATE TABLE IF NOT EXISTS preferences(owner INTEGER PRIMARY KEY, languages TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS wishes(
+ id TEXT PRIMARY KEY, owner INTEGER NOT NULL, criteria TEXT NOT NULL, due INTEGER NOT NULL,
+ state TEXT NOT NULL, notice TEXT, job TEXT REFERENCES jobs(id), UNIQUE(owner,criteria));
+CREATE INDEX IF NOT EXISTS wish_due ON wishes(state,due);
+PRAGMA user_version=2;
 """
 
 
@@ -121,26 +135,70 @@ class Ledger:
         self.guard = (root / ".lock").open("a")
         fcntl.flock(self.guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.lock = RLock()
+        # Exclusive lock, before any worker starts. Only our interrupted temp files.
+        for group in ("staging", "originals", "versions", "quarantine"):
+            folder = root / group
+            if not folder.is_symlink():
+                for temp in folder.glob(".receiving-*"):
+                    if temp.is_file() and not temp.is_symlink():
+                        temp.unlink()
         self.db = sqlite3.connect(root / "library.db", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         with self.tx() as db:
-            require(db.execute("PRAGMA user_version").fetchone()[0] in (0, 1), "unknown_schema")
-            db.executescript("PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL;" + SCHEMA)
+            require(db.execute("PRAGMA user_version").fetchone()[0] in (0, 1, 2), "unknown_schema")
+            db.executescript(
+                "PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL;BEGIN IMMEDIATE;"
+                + SCHEMA
+                + FEDERATION
+                + "COMMIT;"
+            )
             for row in db.execute(
                 "SELECT owner,id FROM jobs WHERE state IN ('sending','submitting','mutating')"
             ).fetchall():
                 transition(db, job(db, *row), "uncertain", "interrupted")
+            db.execute(
+                "UPDATE jobs SET state='queued' WHERE state IN ('downloading','receiving') AND kind='import' AND json_extract(data,'$.result_id') IS NOT NULL"
+            )
             for row in db.execute("SELECT owner,id FROM jobs WHERE state='receiving'").fetchall():
                 transition(db, job(db, *row), "failed", "upload_interrupted")
 
     @contextmanager
     def tx(self):
-        with self.lock, self.db as db:
-            yield db
+        with self.lock:
+            if self.db.in_transaction:
+                nested = "nested_" + uid()
+                self.db.execute("SAVEPOINT " + nested)
+                try:
+                    yield self.db
+                except BaseException:
+                    self.db.execute("ROLLBACK TO " + nested)
+                    raise
+                finally:
+                    self.db.execute("RELEASE " + nested)
+            else:
+                with self.db as db:
+                    yield db
 
     def close(self):
         self.db.close()
         self.guard.close()
+
+    def activity(self):
+        with self.tx() as db:
+            row = db.execute("""SELECT
+                coalesce(sum(error='duplicate'),0) AS duplicates,
+                coalesce(sum(kind='send' AND state IN ('uncertain','failed','review')),0) AS delivery_errors,
+                coalesce(sum(CASE WHEN kind='send' AND attempts>1 THEN attempts-1 ELSE 0 END),0) AS smtp_retries,
+                avg(CASE WHEN kind='import' AND state='ready' THEN changed-created END) AS import_seconds,
+                avg(json_extract(data,'$.conversion_seconds')) AS conversion_seconds
+                FROM jobs""").fetchone()
+        storage = sum(
+            path.stat().st_size
+            for group in ("originals", "staging", "quarantine", "versions")
+            for path in (self.root / group).glob("*.*")
+            if not path.name.startswith(".") and path.is_file() and not path.is_symlink()
+        )
+        return dict(row, storage_bytes=storage)
 
     def metrics(self):
         with self.tx() as db:
@@ -151,7 +209,8 @@ class Ledger:
         pending = [
             r
             for r in rows
-            if r["state"] in {"queued", "processing", "sending", "submitting", "mutating"}
+            if r["state"]
+            in {"queued", "downloading", "processing", "sending", "submitting", "mutating"}
         ]
         return dict(
             queued=sum(r["n"] for r in pending),

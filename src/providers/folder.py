@@ -10,6 +10,7 @@ from time import monotonic
 from unicodedata import normalize
 
 from .base import FORMATS, PAGE_SIZE, Item, Provider, ProviderError
+from .normalize import normalize_language
 
 
 class Folder(Provider):
@@ -87,7 +88,10 @@ class Folder(Provider):
                 (name, item)
                 for name, item in self._entries(root)
                 if phrase in normalize("NFC", name).casefold()
-                and (not language or item["language"] == language)
+                and (
+                    not language
+                    or normalize_language(item["language"]) == normalize_language(language)
+                )
                 and (not formats or item["format"] in formats)
             )
         start = cursor * PAGE_SIZE

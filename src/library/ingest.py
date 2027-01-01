@@ -6,6 +6,7 @@ import os
 import posixpath
 import re
 import stat
+import struct
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -32,7 +33,7 @@ def store(root: Path, group: str, data: bytes, suffix: str) -> Path:
     folder = root / group
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = folder / (digest(data) + "." + suffix)
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=".receiving-", delete=False) as f:
         f.write(data)
         f.flush()
         os.fchmod(f.fileno(), 0o400)
@@ -55,7 +56,9 @@ def store(root: Path, group: str, data: bytes, suffix: str) -> Path:
 def safe_name(name):
     name = unquote(name)
     check(name and not name.startswith("/") and "\\" not in name and ":" not in name)
-    check(".." not in PurePosixPath(name).parts and name.isprintable())
+    check(not re.search(r"%[0-9a-fA-F]{2}", name))
+    check(len(name) <= 1024 and name.isprintable())
+    check(all(part not in ("", ".", "..") for part in name.removesuffix("/").split("/")))
 
 
 class _BookParser(DefusedXMLParser):
@@ -73,42 +76,100 @@ class _BookParser(DefusedXMLParser):
         super().defused_start_doctype_decl(name, sysid, pubid, has_internal_subset)
 
 
-def _local_resource(value):
+def _local_resource(value, base):
     # Relative paths between package parts are legal. Never resolve a URI here.
     path = unquote(value).strip()
     parsed = urlsplit(path)
-    check(
-        not parsed.scheme and not parsed.netloc and not path.startswith("//") and "\\" not in path
-    )
+    check(not parsed.scheme and not parsed.netloc and not path.startswith("/") and "\\" not in path)
+    if base and parsed.path:
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(base), parsed.path))
+        safe_name(target)
+
+
+def _style(text, base):
+    # Inspect resource-bearing CSS without interpreting or requesting any URL.
+    # Reject imports, legacy executable properties and obfuscated resource paths.
+    check(len(text) <= 2_000_000)
+    text = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", lambda m: chr(int(m[1], 16)), text)
+    text = text.replace("\\\n", "").replace("\\", "").casefold()
+    check(not re.search(r"@import\b|expression\s*\(|-moz-binding\s*:|javascript\s*:", text))
+    for match in re.finditer(r"url\s*\(", text):
+        end = text.find(")", match.end(), match.end() + 1024)
+        check(end != -1)
+        _local_resource(text[match.end() : end].strip().strip("'\""), base)
 
 
 class _BookXML:
     """Inspect XML events without retaining chapter text, images or whole documents."""
 
-    def __init__(self, html, tree):
+    def __init__(self, html, tree, base):
         self.html = html
+        self.base = base
         self.root = None
         self.tree = TreeBuilder() if tree else None
+        self.depth = self.nodes = 0
+        self.style = None
+
+    def start_ns(self, prefix, uri):
+        check(len(uri) <= 256 and len(prefix) <= 128)
+
+    def data(self, value):
+        if self.style is not None:
+            self.style.write(value)
+            check(self.style.tell() <= 2_000_000)
+        if self.tree is not None:
+            self.tree.data(value)
 
     def pi(self, target, text):
         check(target.casefold() != "xml-stylesheet")
 
     def start(self, tag, attributes):
+        self.depth += 1
+        self.nodes += 1
+        check(self.depth <= 128 and len(attributes) <= 128)
+        check(self.nodes <= (25000 if self.tree is not None else 500000))
         if self.root is None:
             self.root = tag
         check(tag != "{http://www.w3.org/2001/XInclude}include")
         kind = tag.rsplit("}", 1)[-1].casefold()
+        # Inspect decoded, namespace-independent XML events even for UTF-16.
+        check(kind not in {"script", "iframe", "frame", "object", "embed", "form", "base"})
+        svg = tag.startswith("{http://www.w3.org/2000/svg}")
+        if svg:
+            check(kind not in ("foreignobject", "set") and not kind.startswith("animate"))
+        if kind == "style" and (self.html or svg):
+            check(self.style is None)
+            self.style = io.StringIO()
+        if kind == "item":
+            check(
+                not {"scripted", "remote-resources"} & set(attributes.get("properties", "").split())
+            )
+        if kind == "meta":
+            check(attributes.get("http-equiv", "").strip().casefold() != "refresh")
         if kind == "relationship":
             check(attributes.get("TargetMode", "").strip().casefold() != "external")
-            _local_resource(attributes.get("Target", ""))
+            _local_resource(attributes.get("Target", ""), self.base)
         for key, value in attributes.items():
             attr = key.rsplit("}", 1)[-1].casefold()
-            if attr in ("src", "base") or (attr == "href" and kind != "a"):
-                _local_resource(value)
+            check(not attr.startswith("on") and attr not in ("srcdoc", "srcset", "ping"))
+            if attr == "style":
+                _style(value, self.base)
+            elif attr == "href" and kind == "a":
+                scheme = urlsplit(unquote(value).strip()).scheme
+                if scheme:
+                    check(scheme in ("http", "https", "mailto"))
+                else:
+                    _local_resource(value, self.base)
+            elif attr in ("src", "base", "href", "poster", "background"):
+                _local_resource(value, self.base)
         if self.tree is not None:
             self.tree.start(tag, attributes)
 
     def end(self, tag):
+        if self.style is not None and tag.rsplit("}", 1)[-1].casefold() == "style":
+            _style(self.style.getvalue(), self.base)
+            self.style = None
+        self.depth -= 1
         if self.tree is not None:
             self.tree.end(tag)
 
@@ -116,9 +177,14 @@ class _BookXML:
         return self.tree.close() if self.tree is not None else self.root
 
 
-def _parse_xml(data, *, html=False, tree=False):
+def _parse_xml(data, *, html=False, tree=False, base=None):
+    if tree:
+        check(len(data) <= 2_000_000)
     parser = _BookParser(
-        target=_BookXML(html, tree), forbid_dtd=True, forbid_entities=True, forbid_external=True
+        target=_BookXML(html, tree, base),
+        forbid_dtd=True,
+        forbid_entities=True,
+        forbid_external=True,
     )
     parser.feed(data)
     return parser.close()
@@ -146,9 +212,16 @@ def _inspect_parts(z, parsed, media):
             continue
         name = path.casefold()
         mime = media.get(path, "").split(";", 1)[0].strip().casefold()
-        html = name.endswith((".html", ".xhtml", ".htm")) or mime == "application/xhtml+xml"
+        html = name.endswith((".html", ".xhtml", ".htm")) or mime in (
+            "application/xhtml+xml",
+            "text/html",
+        )
         svg = name.endswith(".svg") or mime == "image/svg+xml"
         rels = name.endswith(".rels")
+        if name.endswith(".css") or mime == "text/css":
+            check(z.getinfo(path).file_size <= 2_000_000)
+            _style(z.read(path).decode("utf-8-sig"), path)
+        check(mime not in ("application/javascript", "text/javascript", "application/ecmascript"))
         if (
             html
             or svg
@@ -157,32 +230,33 @@ def _inspect_parts(z, parsed, media):
             or mime.endswith(("+xml", "/xml"))
         ):
             body = z.read(path)
-            _parse_xml(body, html=html)
-            if html or svg or rels:
-                check(
-                    not re.search(
-                        rb"<\s*(script|iframe|object|embed)\b|javascript:|\bon\w+\s*=|targetmode\s*=\s*['\"]external",
-                        body.lower(),
-                    )
-                )
+            _parse_xml(body, html=html, base=path)
 
 
 def inspect_archive(data, fmt):
     check(data.startswith(b"PK\x03\x04"))
+    # Bound central directory allocation before ZipFile builds its entry list.
+    # Split and ZIP64 archives are outside our small document budgets.
+    end = data.rfind(b"PK\x05\x06", -65557)
+    check(end >= 0)
+    disk, start, count, total, size, offset, comment = struct.unpack_from("<4H2IH", data, end + 4)
+    check(disk == start == 0 and count == total and 0 < total <= 3000)
+    check(size <= 4_000_000 and offset + size == end and end + 22 + comment == len(data))
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         entries = z.infolist()
-        check(0 < len(entries) <= 3000)
+        check(len(entries) == total)
         check(sum(m.file_size for m in entries) <= 120_000_000)
         names = set()
         for m in entries:
             safe_name(m.orig_filename)
-            check(not stat.S_ISLNK(m.external_attr >> 16) and not m.flag_bits & 1)
+            mode = stat.S_IFMT(m.external_attr >> 16)
+            check(mode in (0, stat.S_IFREG, stat.S_IFDIR) and not m.flag_bits & 1)
             check(m.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
             check(m.file_size <= min(32_000_000, max(m.compress_size, 4096) * 250))
-            name = m.filename.casefold()
+            name = unquote(m.filename).casefold().removesuffix("/")
             check(
                 name not in names
-                and not name.endswith((".exe", ".js", ".zip", ".bin", ".sh", ".dll"))
+                and not name.endswith((".exe", ".js", ".mjs", ".zip", ".bin", ".sh", ".dll"))
             )
             names.add(name)
             if fmt == "cbz" and not m.is_dir():
@@ -206,14 +280,18 @@ def inspect_archive(data, fmt):
         media = {}
         for item in package.findall(".//{*}manifest/{*}item"):
             href = item.attrib["href"]
-            items[item.attrib["id"]] = href
+            ident = item.attrib["id"]
+            check(ident and ident not in items)
             part = PurePosixPath(opf).parent / unquote(urlsplit(href).path)
-            media[posixpath.normpath(part)] = item.get("media-type", "")
+            path = posixpath.normpath(part)
+            safe_name(path)
+            check(path not in media)
+            items[ident] = path
+            media[path] = item.get("media-type", "")
         _inspect_parts(z, {"META-INF/container.xml", opf}, media)
+        paths = set(z.namelist())
         for section in package.findall(".//{*}spine/{*}itemref"):
-            ref = unquote(items[section.attrib["idref"]].split("#")[0])
-            safe_name(ref)
-            check(str(PurePosixPath(opf).parent / ref) in z.namelist())
+            check(items[section.attrib["idref"]] in paths)
         mime = b"application/epub+zip"
         if "mimetype" in names:
             check(z.read("mimetype").strip() == mime)
