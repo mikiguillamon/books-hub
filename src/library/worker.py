@@ -94,12 +94,15 @@ class Worker:
                 and j["data"].get("transfer", {}).get("mode") == "reference"
                 and "staged" not in j["data"]
             )
-            url = self.lib.transfers.pending.pop(j["id"], None) if reference else None
+            pending = self.lib.transfers.pending.pop(j["id"], None) if reference else None
+            url, trace = pending or (None, None)
             transition(db, j, "downloading" if folder or reference else "processing")
         owner = j["owner"]
         actor = j["data"].get("mcp_credential")
         context = mcp_actor.set(actor)
         try:
+            if trace:
+                trace.phase = "authorization"
             require(owner in self.lib.clients, "identity_disabled")
             if actor:
                 grant = self.lib.grants.get(actor["id"])
@@ -113,11 +116,14 @@ class Worker:
                 else:
                     book = self.lib.clients[owner].get_book(j["data"]["book_id"])
                     self.lib.require_private_book(owner, book)
-                filename, data = self.lib.transfers.fetch(url, j["data"]["transfer"])
+                filename, data = self.lib.transfers.fetch(url, j["data"]["transfer"], trace)
+                trace.phase = "admission"
+                error = None
                 if j["kind"] == "cover":
                     self.stage_cover(j, data)
                 else:
-                    self.lib.receive(owner, j["id"], filename, data, agent=True)
+                    error = self.lib.receive(owner, j["id"], filename, data, agent=True)["error"]
+                trace.record(error, j["id"])
             elif folder:
                 self.check_provider(j)
                 filename, data = self.lib.catalog(owner).acquire(j["data"]["result_id"])
@@ -145,6 +151,9 @@ class Worker:
                 ):
                     expected = isinstance(exc, (CWAError, ProviderError, Problem, InvalidBook))
                     error = exc.code if expected else "internal_error"
+                    if trace:
+                        trace.record(error, j["id"])
+                        current["data"]["error_phase"] = trace.phase
                     ambiguous = current["state"] in ("sending", "submitting", "mutating")
                     if isinstance(exc, CWAError) and exc.status in (400, 401, 403, 404, 413, 429):
                         ambiguous = False
@@ -155,6 +164,14 @@ class Worker:
                     if reference and error in {
                         "attachment_refresh_required",
                         "attachment_unavailable",
+                        "attachment_expired",
+                        "attachment_dns_failed",
+                        "attachment_redirect_denied",
+                        "attachment_connection_failed",
+                        "attachment_tls_failed",
+                        "attachment_download_failed",
+                        "attachment_address_denied",
+                        "attachment_timeout",
                     }:
                         transition(db, current, "awaiting_file", error)
                     elif (

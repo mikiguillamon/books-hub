@@ -2,7 +2,7 @@
 
 Catálogo privado en Calibre-Web Automated, solicitudes en Shelfmark y un servicio de integración para importar, aprobar y enviar libros a Kindle. El catálogo sigue siendo utilizable si un proveedor externo deja de responder.
 
-**Estado** · Probado en Linux ARM64 con datos sintéticos. El bridge incorpora [Books Hub MCP](docs/mcp.md) con permisos por credencial, importación por referencia y subida binaria privada. La transferencia de un adjunto real de ChatGPT a través de Intelligence Layer sigue pendiente de aceptación. Consulta los [resultados y límites](docs/acceptance.md), el [análisis de vulnerabilidades](docs/risk.md) y el [despliegue con Coolify](docs/infra.md).
+**Estado** · Probado en Linux ARM64 con datos sintéticos. El bridge incorpora [Books Hub MCP](docs/mcp.md) con permisos por credencial, importación por referencia HTTPS pública y subida binaria privada. Las instalaciones nuevas permiten orígenes HTTPS públicos seguros de forma predeterminada. La transferencia de un adjunto real de ChatGPT a través de Intelligence Layer sigue pendiente de aceptación. Consulta los [resultados y límites](docs/acceptance.md), el [análisis de vulnerabilidades](docs/risk.md) y el [despliegue con Coolify](docs/infra.md).
 
 ## Añadir un libro
 

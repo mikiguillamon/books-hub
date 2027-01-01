@@ -45,7 +45,7 @@ async def main():
         async with session(first["write"]) as writer, session(second["read"]) as reader:
             tools = (await writer.list_tools()).tools
             require(
-                len(tools) == 13
+                len([t for t in tools if t.name != "library_import_file"]) == 13
                 and all(t.input_schema.get("additionalProperties") is False for t in tools),
                 "discovery",
             )

@@ -95,7 +95,8 @@ services:
       SMTP_MAX_BYTES: ${SMTP_MAX_BYTES:-20000000}
       MAX_BYTES: ${MAX_BYTES:-30000000}
       MCP_HOSTS: ${MCP_HOSTS:-bridge:8000}
-      MCP_ATTACHMENT_HOSTS: ${MCP_ATTACHMENT_HOSTS:-}
+      MCP_ATTACHMENT_POLICY: ${MCP_ATTACHMENT_POLICY:-}
+      MCP_ATTACHMENT_HOSTS: ${MCP_ATTACHMENT_HOSTS-__unset__}
     volumes:
       - {type: bind, source: "${DATA_ROOT}/state", target: /state, bind: {create_host_path: true}}
       - {type: bind, source: "${DATA_ROOT}/providers/approved", target: /approved, read_only: true, bind: {create_host_path: true}}

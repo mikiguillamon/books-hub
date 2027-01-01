@@ -68,7 +68,7 @@ Para una instalación que use el relay anterior, [compose.operations-https.yaml]
 
 ### Promoción
 
-Valida la migración del [MCP de Books Hub](mcp.md) con los mismos montajes, respaldo actualizado, certificado HTTPS y pruebas de grupo y credencial. Para adjuntos, configura `MCP_ATTACHMENT_HOSTS` en el bridge tras verificar el origen real del cliente. La aceptación de ese flujo requiere un PDF o EPUB sintético adjunto en ChatGPT y un buzón de prueba o un destino físico autorizado.
+Valida la migración del [MCP de Books Hub](mcp.md) con los mismos montajes, respaldo actualizado, certificado HTTPS y pruebas de grupo y credencial. Para habilitar destinos HTTPS públicos en una instalación existente, añade `MCP_ATTACHMENT_POLICY=public_https` al entorno de la aplicación de Books Hub. Conserva `MCP_ATTACHMENT_HOSTS` si necesitas volver a la política heredada. Para una instalación restrictiva, configura `allowlist` y nombres DNS exactos, o `disabled` para mantener solo las transferencias directas. Tras desplegar, comprueba salud, lectura MCP y una importación nativa con `delivery=none`. Verifica el SHA-256 y consulta el trabajo hasta `ready`. Para aceptar el envío usa un buzón de prueba o un dispositivo físico autorizado. [Controles de salida](security.md#archivos-y-persistencia).
 
 El flujo [Library](../.github/workflows/ci.yml) valida cada PR y push a `main`, además de una ejecución manual y otra semanal. Los PR, el cron y las ejecuciones manuales no promueven cambios. La única tarea con permiso de escritura avanza una rama de despliegue hasta el SHA verificado y comprueba el resultado. No admite retrocesos forzados. No necesita tokens de Coolify en GitHub.
 

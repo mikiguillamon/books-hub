@@ -34,7 +34,7 @@ Las líneas discontinuas describen conexiones pendientes o acciones humanas. Las
 | Cuentas, dispositivos y reglas | CWA admite direcciones y autoenvío básico | Panel independiente, verificación de posesión, filtro por usuario, biblioteca, origen, idioma y estante. Un único emisor, con estados y reintentos. |
 | Solicitudes y catálogo externo | [Shelfmark Lite 1.9.1](providers.md) | Solicitud revisada en Shelfmark, clave de servicio privada. Adaptador de carpeta para material previamente aprobado. No hay indexadores activos. |
 | Gestión conversacional | [SDK MCP 2.4.1](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1) | Un catálogo tipado en `/mcp` con credenciales individuales, compartidas y de servicio, y aprobación en el panel para borrados. |
-| Transferencia de archivos | [Contrato de adjuntos y API binaria](mcp.md) | Referencias temporales HTTPS o fragmentos binarios, con el mismo ledger y admisión. La prueba de ChatGPT mediante el gateway sigue pendiente. |
+| Transferencia de archivos | [Contrato de adjuntos y API binaria](mcp.md) | Referencias temporales y URLs públicas seguras por defecto en nuevas instalaciones. Los fragmentos binarios comparten ledger, admisión y entrega con las descargas por referencia. |
 | Operación | Coolify y Sentinel, Docker, restic, GitHub Actions | Healthchecks, alertas, copias coordinadas, restauración offline, análisis y promoción protegida. |
 
 ## Imágenes base fijadas por digest

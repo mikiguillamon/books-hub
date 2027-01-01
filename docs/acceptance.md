@@ -1,13 +1,28 @@
 # Informe de aceptación · 1 de enero de 2027
 
-## Books Hub MCP
+## Descarga de archivos MCP por HTTPS público
 
-**Estado de esta actualización** · Candidato local. El flujo ChatGPT → Intelligence Layer → Books Hub está pendiente de aceptación. Sigue en servicio el conector de lectura anterior.
+El fallo anterior `attachment_source_denied` se reproduce con un EPUB sintético enviado por la herramienta nativa de Intelligence Layer a la revisión `1113304`. Se produce al validar el origen y la forma de la URL antes de reservar un trabajo. Los registros de esa revisión no conservan la condición concreta ni el nombre de la referencia. La consulta del catálogo y los trabajos visibles se hace por la credencial de la conexión.
 
 | Control | Evidencia y alcance |
 | --- | --- |
-| Producción auditada | Coolify devolvió estado sano para la aplicación y la de copias, con la aplicación en la rama de despliegue. Cloudflare devolvió un registro con proxy para el catálogo. La sonda HTTPS anónima recibió 403 en todas las rutas consultadas, incluida la raíz. Los controles del proxy y del origen se comprobaron por separado en Lima. Aún se deben verificar las políticas de Access y los montajes de la migración en destino. |
-| Intelligence Layer | El conector de lectura está conectado por Streamable HTTP. `search_tools` descubrió siete operaciones. `describe_tool` devolvió el contrato y ejecutor de `library_list`, y `call_read_tool` ejecutó la consulta. La auditoría de la ruta genérica de Smart Routing mostró que sus ejecutores publican `toolName` y `arguments`. La operación de adjuntos descubierta en otro conector tiene un esquema de archivo, pero su descripción carece del descriptor nativo que consume ChatGPT. [Intervención de staging](adr/0004-books-hub-mcp.md#intervención-del-gateway). |
+| Política y migración | Pruebas de HTTPS público sin lista, allowlist exacta, desactivación, alta de ledger nuevo, reapertura de un ledger heredado y subida binaria con la descarga desactivada. La configuración previa queda disponible para revertir. |
+| Seguridad de salida | Pruebas con DNS y transporte simulados de respuesta mixta IPv4/IPv6, direcciones privadas, reservadas y de metadatos de infraestructura, fijación de IP, `Host`, SNI, redirecciones, certificados, límites y limpieza. Se comprueba que la firma no se escribe en registros. |
+| Admisión y recuperación | Pruebas de lote, URL HTTPS, EPUB y PDF sintéticos, tamaño, SHA-256, Unicode, caducidad, rotación de referencias, aislamiento y revocación. En Lima se verificó la admisión en CWA y la entrega al buzón simulado. |
+| Controles de la revisión | Pasaron 391 pruebas de Python, ocho de Node, `make lint`, `make live` en Lima y `make backup-check` con restic y Docker simulado. El análisis en Lima produjo siete SBOM y respetó los umbrales de bloqueo. Se ensayó la reapertura del ledger sintético en la revisión anterior y tras volver al candidato. |
+| Aceptación desde cliente real | Una llamada que devuelve `job_id` solo acredita la reserva. Consulta el trabajo hasta verificar SHA-256 y admisión. Para una entrega, conserva el identificador de envío y su estado por separado. La recepción física requiere comprobar el dispositivo. |
+
+Consulta la [política y recuperación MCP](mcp.md#política-de-orígenes), los [controles de salida](security.md#archivos-y-persistencia) y el [procedimiento de reversión](runbook.md#revertir-la-política-de-orígenes).
+
+## Books Hub MCP
+
+**Estado de esta actualización** · MCP unificado en producción con HTTPS de Coolify. El flujo ChatGPT → Intelligence Layer → Books Hub → Kindle sigue pendiente de aceptación con un adjunto real del cliente.
+
+| Control | Evidencia y alcance |
+| --- | --- |
+| Producción auditada | Coolify desplegó la revisión `1113304` con `compose.https.yaml` y alcanzó el estado sano. Las sondas externas comprobaron TLS, 200 en el catálogo, 401 sin credencial en MCP, 404 en el panel y métricas del origen MCP y 403 en el panel anónimo del catálogo. Se retiraron el túnel dedicado, sus dos CNAME, su aplicación de Access y las variables de token correspondientes. |
+| Intelligence Layer | La sesión habitual descubrió las 30 herramientas iniciales y ejecutó `library_list`. Tras habilitar el origen exacto de adjuntos y recargar la conexión, conservó las 30 y descubrió otras cuatro. `describe_tool` confirmó las cuatro como escrituras. La invocación por referencia rechazó un origen sintético no permitido con `attachment_source_denied`. El grupo privado conserva las herramientas de adjuntos fijadas y el conector previo ya no está activo. El esquema genérico de Smart Routing sigue sin declarar campos nativos de archivo. [Configuración del grupo](mcp.md#configurar-intelligence-layer-para-adjuntos). |
+| Contrato de la ruta de grupo | Pasaron 36 pruebas del código MCPHub 1.4.3. La prueba de adjunto añadió un descriptor sintético con `openai/fileParams` y comprobó que la ruta de grupo devuelve el esquema y los metadatos completos y reenvía intacto el argumento de archivo al servidor simulado. Las pruebas también comprobaron que la ruta global no muestra herramientas fijadas y que una selección de grupo denegada impide la llamada. |
 | Contrato y permisos | Un servidor `books-hub`, una ruta `/mcp`, 36 herramientas según permisos y configuración. Las claves antiguas conservan los contratos de lectura y escritura. Las pruebas ejercitan cuentas distintas, permisos por recurso, credenciales individual y compartida, alta administrativa explícita, revocación, borrados que requieren aprobación, pausa y reactivación de proveedores y reenvíos explícitos sujetos al estado SMTP. |
 | Adjuntos en la pila de pruebas | CWA real en Lima. Un EPUB sintético de más de 4 MB se importó por referencia de un origen simulado con una credencial individual y se envió a un buzón de memoria. Una credencial compartida transmitió el mismo EPUB en dos fragmentos y el ledger detectó el duplicado. EPUBCheck 5.4.0 validó el archivo de ensayo con cero errores y avisos. |
 | Archivos y recuperación | La prueba de contrato reanuda un PDF sintético de más de 4 MB tras reabrir el ledger y verifica SHA-256, desplazamiento repetido, aislamiento y caducidad. También cubre origen no permitido, redirección, renovación de URL e interrupción tras guardar todos los fragmentos. CWA en Lima comprobó el corpus EPUB, PDF, DOCX, FB2 y MOBI. El ensayo aislado interrumpió una conversión real y comprobó una sola ficha al recuperarla. |
@@ -17,11 +32,11 @@
 
 ### Criterios pendientes de cierre
 
-- Habilitar y verificar la transferencia nativa en un grupo aislado de Intelligence Layer. Enviar el descriptor de adjuntos al cliente, comprobar la política de red del host real de descarga y la redacción en el gateway. Después, probar con ChatGPT y con una credencial de cada clase solicitada.
+- Conectar una sesión de ChatGPT a la ruta Smart Routing del grupo privado, comprobar que el cliente inyecta la referencia y que la recuperación de los bytes respeta la política de origen. Consultar el resultado de importación y entrega usando una credencial compartida y otra individual. Comprobar la ausencia de referencias firmadas en los registros de esa ejecución.
 - Completar la edición de ediciones complejas y la administración operativa. Quedan fuera de este candidato la adición o sustitución segura de formatos en una ficha existente, la fusión de ediciones, la gestión de usuarios y secretos por MCP, el OCR y la validación de cobertura comparada con el original de PDF complejos. Siguen disponibles la selección de fuentes autorizadas, la aceptación técnica de EPUB y el enriquecimiento de ediciones del pipeline existente.
-- Ultimar staging, restauración coordinada y comprobación en el motor de destino. Solo entonces registrar el conector general, habilitar la credencial de gestión de Books Hub en su grupo, promover el cambio y retirar la ficha anterior. La confirmación física de recepción exige evidencia del dispositivo y autorización de prueba.
+- Ensayar una restauración coordinada en destino. La confirmación física de recepción exige evidencia del dispositivo y autorización de prueba.
 
-El [contrato MCP](mcp.md), la [decisión de arquitectura](adr/0004-books-hub-mcp.md) y el [procedimiento de reversión](runbook.md#revertir-la-actualización-del-mcp) documentan el candidato. Los cambios se aplicaron sobre la base `08a1034` en la copia de trabajo. El despliegue auditado y la configuración del gateway permanecen en la versión anterior.
+Consulta el [contrato MCP](mcp.md), la [decisión de arquitectura](adr/0004-books-hub-mcp.md) y el [procedimiento de reversión](runbook.md#revertir-la-actualización-del-mcp).
 
 ### Entrada HTTPS de Coolify
 

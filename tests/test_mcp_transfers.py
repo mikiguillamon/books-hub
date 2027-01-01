@@ -8,6 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from src.app import Identity, build
+from src.library.attachment_http import REFERENCE_TOOLS, OriginPolicy
 from src.library.ingest import digest
 from src.library.ledger import Ledger, job, now, transition
 from src.library.service import Library
@@ -343,7 +344,7 @@ def test_reference_refresh_revocation_and_negative_responses(setup):
         )
         assert tick(lib, "download")
         assert call(client, "s", "library_job_status", job_id=ident)["result"]["error"] == (
-            "attachment_unavailable"
+            "attachment_redirect_denied"
         )
         assert source.call_count == 1
         assert call(client, "s", "library_import_file", **refreshed)["result"]["job_id"] == ident
@@ -658,3 +659,109 @@ def test_resend_requires_accepted_delivery_and_blocks_unresolved_effect(setup):
             == "delivery_unresolved"
         )
         assert lib.mailer.send.call_count == 2
+
+
+def test_public_policy_handles_native_batch_url_and_disabled_keeps_binary(setup):
+    lib, source, _, app = setup
+    external = "https://bucket-abcdef.region.example.invalid/nuevo?sig=synthetic-secret-v2"
+    with app() as client:
+        params = reference(download_url=external, file_name="Edición sintética.epub")
+        failure = call(client, "s", "library_import_file", **params)
+        assert (failure["error"], failure["phase"]) == ("attachment_source_denied", "origin")
+        assert source.call_count == 0
+        with lib.ledger.tx() as db:
+            assert (
+                db.execute("SELECT 1 FROM jobs WHERE idem LIKE '%attached-ebook'").fetchone()
+                is None
+            )
+
+        lib.transfers.policy = OriginPolicy("public_https", ())
+        queued = call(client, "s", "library_import_file", **params, delivery="none", review=True)
+        assert queued["result"]["correlation_id"] == queued["correlation_id"]
+        assert tick(lib, "download")
+        ident = queued["result"]["job_id"]
+        checked = call(client, "s", "library_job_status", job_id=ident)["result"]
+        assert checked["state"] == "review" and checked["sha256"] == digest(EPUB)
+
+        batch = call(
+            client,
+            "s",
+            "library_import_batch",
+            library_id=1,
+            idempotency_key="batch-example",
+            delivery="none",
+            files=[
+                dict(params["file"], size=len(EPUB), sha256=digest(EPUB)),
+                dict(params["file"], download_url="http://regional.example.invalid/book"),
+            ],
+        )
+        first, second = batch["result"]["items"]
+        assert first["state"] == "queued"
+        assert second == {
+            "error": "attachment_scheme_denied",
+            "phase": "url",
+            "correlation_id": batch["correlation_id"],
+        }
+
+        direct = dict(
+            library_id=1,
+            idempotency_key="direct-example",
+            filename="edición.epub",
+            download_url="https://files.regional.example.invalid/epub",
+            reference_id="edition-1",
+            size=len(EPUB),
+            sha256=digest(EPUB),
+            delivery="none",
+        )
+        assert call(client, "s", "library_import_from_url", **direct)["result"]["state"] == "queued"
+        assert tick(lib, "download") and tick(lib, "download")
+        assert source.call_count == 3
+
+        lib.transfers.policy = OriginPolicy("disabled", ())
+        tool_names = {t["name"] for t in rpc(client, "s", "tools/list", {})["tools"]}
+        assert tool_names.isdisjoint(REFERENCE_TOOLS) and "library_upload_begin" in tool_names
+        assert (
+            call(client, "s", "library_import_from_url", **direct)["error"]
+            == "attachment_source_disabled"
+        )
+        assert call(client, "b", "library_import_file", **params)["error"] == "denied"
+        direct.pop("reference_id")
+        direct.pop("download_url")
+        direct.update(idempotency_key="binary-example", review=True)
+        binary = call(client, "s", "library_upload_begin", **direct)["result"]
+        assert check_patch(client, "s", binary["transfer_path"], 0, EPUB)["state"] == "cancelled"
+
+
+def test_expired_reference_can_rotate_file_id_with_same_verified_digest(setup):
+    lib, source, _, app = setup
+    params = dict(**reference(), delivery="none", review=True, size=len(EPUB), sha256=digest(EPUB))
+    source.side_effect = None
+    source.return_value = httpx.Response(410)
+    with app() as client:
+        initial = call(client, "s", "library_import_file", **params)["result"]
+        ident = initial["job_id"]
+        assert tick(lib, "download")
+        status = call(client, "s", "library_job_status", job_id=ident)["result"]
+        assert (status["state"], status["error"], status["error_phase"]) == (
+            "awaiting_file",
+            "attachment_expired",
+            "response",
+        )
+        changed = dict(
+            file_id="new-host-file-id", download_url=f"https://{SOURCE}/download?sig=new"
+        )
+        params["file"].update(changed)
+        assert (
+            call(client, "s", "library_import_file", **(params | {"sha256": "1" * 64}))["error"]
+            == "key_conflict"
+        )
+        refreshed = call(client, "s", "library_import_file", **params)
+        assert refreshed["result"]["job_id"] == ident
+        assert refreshed["result"]["correlation_id"] == refreshed["correlation_id"]
+        assert refreshed["correlation_id"] != initial["correlation_id"]
+        source.return_value = httpx.Response(200, stream=httpx.ByteStream(EPUB))
+        assert tick(lib, "download")
+        assert call(client, "s", "library_job_status", job_id=ident)["result"]["sha256"] == digest(
+            EPUB
+        )
+        assert call(client, "s", "library_import_file", **params)["result"]["job_id"] == ident

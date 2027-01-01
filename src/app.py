@@ -683,6 +683,7 @@ def create_app():
         for u in users
         if u.providers
     }
+    attachment_hosts = os.getenv("MCP_ATTACHMENT_HOSTS", "__unset__")
     lib = Library(
         Ledger(Path("/state")),
         clients,
@@ -692,7 +693,12 @@ def create_app():
         limit,
         provider_key=os.getenv("PROVIDER_KEY", ""),
         contact=os.getenv("PROVIDER_CONTACT", ""),
-        attachment_hosts=tuple(filter(None, os.getenv("MCP_ATTACHMENT_HOSTS", "").split(","))),
+        attachment_hosts=(
+            None
+            if attachment_hosts == "__unset__"
+            else tuple(host.strip() for host in attachment_hosts.split(",") if host.strip())
+        ),
+        attachment_policy=os.getenv("MCP_ATTACHMENT_POLICY") or None,
     )
     lib.manager.registry.gutenberg_epub = os.getenv("GUTENBERG_EPUB") == "true"
     return build(

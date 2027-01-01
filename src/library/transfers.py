@@ -1,17 +1,21 @@
 """Private intake for MCP attachments and authenticated binary clients."""
 
+import asyncio
+import hashlib
+import io
+import json
 import os
 import re
+import ssl
 import threading
-import time
+from dataclasses import replace
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
-from src.providers.base import FORMATS, ProviderError
-from src.providers.public import _pin
+from src.providers.base import FORMATS
 
+from .attachment_http import OriginPolicy, pin
 from .ingest import digest
 from .ledger import Problem, job, now, require, reserve, transition
 
@@ -45,12 +49,9 @@ def filename(name, mime):
 
 
 class Transfers:
-    def __init__(self, library, hosts=(), transport=None):
-        require(
-            all(re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", h) for h in hosts),
-            "invalid_attachment_hosts",
-        )
-        self.lib, self.hosts, self.transport = library, frozenset(hosts), transport
+    def __init__(self, library, hosts, policy, transport):
+        self.lib, self.transport = library, transport
+        self.policy = OriginPolicy(policy, hosts)
         self.pending = {}
         self.binary_lock = threading.Lock()
 
@@ -62,26 +63,6 @@ class Transfers:
     def folder(self):
         return self.ledger.root / "transfers"
 
-    def check_url(self, url):
-        require(self.hosts, "attachment_source_disabled")
-        try:
-            parts = urlsplit(url)
-            host = parts.hostname
-            require(
-                url.isascii()
-                and all(32 < ord(c) < 127 for c in url)
-                and "\\" not in url
-                and "#" not in url
-                and parts.scheme == "https"
-                and host in self.hosts
-                and parts.netloc == host
-                and parts.path.startswith("/")
-                and httpx.URL(url).host == host,
-                "attachment_source_denied",
-            )
-        except ValueError, httpx.InvalidURL:
-            raise Problem("attachment_source_denied") from None
-
     def begin(
         self,
         grant,
@@ -90,6 +71,7 @@ class Transfers:
         transfer,
         *,
         url="",
+        trace=None,
         review=False,
         delivery="rules",
         device_id=None,
@@ -100,18 +82,22 @@ class Transfers:
             require("kindle:send" in grant.permissions and self.lib.mailer.enabled)
             grant.device(device_id)
         self.lib.require_upload(grant.owner, library_id)
+        if trace:
+            trace.phase = "file"
         size = transfer.get("size")
         require(size is None or 0 < size <= self.lib.limit, "file_size")
         if url:
-            self.check_url(url)
+            self.policy.check(url, trace)
         data = {"library_id": library_id, "transfer": transfer, "review_requested": review}
         if delivery == "none" or "kindle:send" not in grant.permissions:
             data["destinations"] = []
         elif device_id:
             data["destinations"] = [device_id]
-        return self.reserve(grant, key, "import", data, url, device_id=device_id)
+        return self.reserve(grant, key, "import", data, url, trace, device_id=device_id)
 
-    def cover(self, grant, key, book, file, url):
+    def cover(self, grant, key, book, file, trace):
+        trace.phase = "file"
+        url = file["download_url"]
         require(
             file["mime_type"] in ("", "image/png", "application/octet-stream"), "unsupported_mime"
         )
@@ -125,8 +111,11 @@ class Transfers:
             ),
             "invalid_filename",
         )
-        self.check_url(url)
+        trace.phase = "authorization"
         self.lib.require_private_book(grant.owner, book)
+        trace.phase = "file"
+        require(file.get("size", 0) <= min(COVER_LIMIT, self.lib.limit), "file_size")
+        self.policy.check(url, trace)
         data = dict(
             book_id=book["id"],
             title=book["title"],
@@ -135,9 +124,14 @@ class Transfers:
                 mode="reference", purpose="cover", reference=digest(file["file_id"].encode())
             ),
         )
-        return self.reserve(grant, key, "cover", data, url)
+        data["transfer"].update(
+            {field: file[field] for field in ("size", "sha256") if field in file}
+        )
+        return self.reserve(grant, key, "cover", data, url, trace)
 
-    def reserve(self, grant, key, kind, data, url, *, device_id=None):
+    def reserve(self, grant, key, kind, data, url, trace, *, device_id=None):
+        if trace:
+            trace.phase = "reservation"
         with self.ledger.tx() as db:
             from .service import device, public
 
@@ -146,11 +140,25 @@ class Transfers:
             params = {
                 name: value for name, value in data.items() if name not in ("title", "version")
             }
+            transfer = data["transfer"]
+            if url and transfer.get("size") and transfer.get("sha256"):
+                old = db.execute(
+                    "SELECT data FROM jobs WHERE owner=? AND kind=? AND idem=?",
+                    (grant.owner, kind, key),
+                ).fetchone()
+                previous = json.loads(old[0]).get("transfer", {}) if old else {}
+                if (
+                    previous.get("mode") == "reference"
+                    and transfer["size"] == previous.get("size")
+                    and transfer["sha256"] == previous.get("sha256")
+                ):
+                    params["transfer"] = dict(transfer, reference=previous["reference"])
             j, fresh = reserve(db, grant.owner, kind, key, params, "awaiting_file", data)
             if fresh:
                 count, volume, active = db.execute(
                     """SELECT count(*),coalesce(sum(coalesce(json_extract(data,'$.transfer.size'),?)),0),
-                    coalesce(sum(state IN ('awaiting_file','downloading','receiving')),0)
+                    coalesce(sum(state IN ('awaiting_file','queued','downloading','receiving')
+                        AND json_extract(data,'$.staged') IS NULL),0)
                     FROM jobs WHERE owner=? AND created>?
                     AND json_type(data,'$.transfer') IS NOT NULL""",
                     (self.lib.limit, grant.owner, now() - 86400),
@@ -162,77 +170,111 @@ class Transfers:
                 transition(db, j, "cancelled", "expired")
             if url and j["state"] == "awaiting_file":
                 require(len(self.pending) < 16, "transfer_busy")
-                self.pending[j["id"]] = url
+                j["data"]["correlation_id"] = trace.correlation_id
+                j["data"].pop("error_phase", None)
+                self.pending[j["id"]] = (url, replace(trace))
                 transition(db, j, "queued")
         return public(j)
 
-    def fetch(self, url, transfer):
+    def fetch(self, url, transfer, trace):
         require(url, "attachment_refresh_required")
-        self.check_url(url)
-        end = time.monotonic() + 55
-        is_cover = transfer.get("purpose") == "cover"
-        limit = min(COVER_LIMIT, self.lib.limit) if is_cover else self.lib.limit
+        return asyncio.run(self.download(url, transfer, trace))
+
+    async def download(self, value, transfer, trace):
+        url, host, authority, literal = self.policy.check(value, trace)
+        cover = transfer.get("purpose") == "cover"
+        limit = min(COVER_LIMIT, self.lib.limit) if cover else self.lib.limit
         try:
-            with (
-                httpx.Client(
-                    timeout=httpx.Timeout(10, connect=5),
-                    trust_env=False,
-                    follow_redirects=False,
-                    event_hooks={"request": [_pin]} if self.transport is None else {},
-                    transport=self.transport,
-                ) as client,
-                client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response,
-            ):
-                if response.status_code in (401, 403, 404, 410):
-                    raise Problem("attachment_refresh_required")
-                require(response.status_code == 200, "attachment_unavailable")
-                require(
-                    response.headers.get("content-encoding", "identity") == "identity",
-                    "attachment_encoding",
-                )
-                length = response.headers.get("content-length")
-                size = transfer.get("size")
-                if length is not None:
+            async with asyncio.timeout(55):
+                if self.transport is None:
+                    url = url.copy_with(host=await pin(host, literal, trace))
+                trace.phase = "connection"
+                async with (
+                    httpx.AsyncClient(
+                        timeout=httpx.Timeout(10, connect=5),
+                        trust_env=False,
+                        follow_redirects=False,
+                        transport=self.transport,
+                    ) as client,
+                    client.stream(
+                        "GET",
+                        url,
+                        headers={"Accept-Encoding": "identity", "Host": authority},
+                        extensions={"sni_hostname": host},
+                    ) as response,
+                ):
+                    trace.phase = "response"
+                    trace.redirected = 300 <= response.status_code < 400
+                    require(not trace.redirected, "attachment_redirect_denied")
+                    require(response.status_code != 410, "attachment_expired")
                     require(
-                        length.isascii() and length.isdecimal() and len(length) <= 8, "file_size"
+                        response.status_code not in (401, 403, 404), "attachment_refresh_required"
                     )
-                    length = int(length)
+                    require(response.status_code == 200, "attachment_download_failed")
                     require(
-                        0 < length <= limit and (size is None or size == length),
-                        "file_size",
+                        response.headers.get("content-encoding", "identity").lower() == "identity",
+                        "attachment_encoding",
                     )
-                mime = response.headers.get("content-type", "")
-                if is_cover:
-                    require(
-                        mime.partition(";")[0].strip().lower()
-                        in ("", "image/png", "application/octet-stream"),
-                        "mime_mismatch",
-                    )
-                    name = "cover.png"
-                else:
-                    name = filename(transfer["name"], mime)
-                body = bytearray()
-                for block in response.iter_raw(chunk_size=65536):
-                    require(time.monotonic() < end, "attachment_unavailable")
-                    require(len(body) + len(block) <= limit, "file_size")
-                    body.extend(block)
-                require(
-                    body
-                    and (length is None or len(body) == length)
-                    and (size is None or len(body) == size),
-                    "file_size",
-                )
-                if not name:
-                    # The client may omit name and MIME. These two signatures still
-                    # go through the full format validator before admission.
-                    if body.startswith(b"%PDF-"):
-                        name = "attachment.pdf"
-                    elif body.startswith(b"PK\x03\x04"):
-                        name = "attachment.epub"
-                require(name, "unsupported_format")
-                return name, bytes(body)
-        except httpx.HTTPError, OSError, ProviderError:
-            raise Problem("attachment_unavailable") from None
+                    trace.phase = "file"
+                    length = response.headers.get("content-length")
+                    size = transfer.get("size")
+                    if length is not None:
+                        require(
+                            length.isascii() and length.isdecimal() and len(length) <= 8,
+                            "file_size",
+                        )
+                        length = int(length)
+                        require(0 < length <= limit and size in (None, length), "file_size")
+                    mime = response.headers.get("content-type", "")
+                    if cover:
+                        require(
+                            mime.partition(";")[0].strip().lower()
+                            in ("", "image/png", "application/octet-stream"),
+                            "mime_mismatch",
+                        )
+                        name = "cover.png"
+                    else:
+                        name = filename(transfer["name"], mime)
+                    checksum = hashlib.sha256()
+                    with io.BytesIO() as body:
+                        trace.phase = "download"
+                        async for block in response.aiter_raw():
+                            require(
+                                body.tell() + len(block) <= min(limit, size or limit), "file_size"
+                            )
+                            checksum.update(block)
+                            body.write(block)
+                        trace.phase = "file"
+                        require(
+                            body.tell()
+                            and length in (None, body.tell())
+                            and size in (None, body.tell()),
+                            "file_size",
+                        )
+                        require(
+                            transfer.get("sha256") in (None, checksum.hexdigest()),
+                            "checksum_mismatch",
+                        )
+                        data = body.getvalue()
+                    if not name:
+                        if data.startswith(b"%PDF-"):
+                            name = "attachment.pdf"
+                        elif data.startswith(b"PK\x03\x04"):
+                            name = "attachment.epub"
+                    require(name, "unsupported_format")
+                    return name, data
+        except TimeoutError, httpx.TimeoutException:
+            raise Problem("attachment_timeout") from None
+        except httpx.ConnectError as exc:
+            cause = exc.__cause__
+            while cause:
+                if isinstance(cause, ssl.SSLError):
+                    trace.phase = "tls"
+                    raise Problem("attachment_tls_failed") from None
+                cause = cause.__cause__
+            raise Problem("attachment_connection_failed") from None
+        except httpx.HTTPError, OSError:
+            raise Problem("attachment_download_failed") from None
 
     def binary_job(self, grant, ident):
         require("library:import" in grant.permissions)
