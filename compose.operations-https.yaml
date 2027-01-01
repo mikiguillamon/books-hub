@@ -1,0 +1,3 @@
+# During migration, preserve the existing isolated panel and read-only connector.
+include:
+  - path: [compose.yaml, compose.traefik.yaml, compose.private.yaml, compose.gateway.yaml, compose.mcp-ingress.yaml]

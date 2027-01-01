@@ -84,6 +84,7 @@ def test_first_boot_is_separate_and_private():
                     "HOME": os.environ["HOME"],
                     "LIBRARY_ROUTE": "books-test",
                     "LIBRARY_DOMAIN": "books.example.org",
+                    "LIBRARY_MCP_DOMAIN": "mcp-books.example.org",
                     "BACKUP_PASSPHRASE": "synthetic" * 5,
                     "PANEL_TUNNEL_TOKEN": "synthetic-token",
                     **synthetic,
@@ -97,9 +98,23 @@ def test_first_boot_is_separate_and_private():
     assert set(panel) - set(public) == {"panel-tunnel"}
     assert "books-mcp-read" not in panel
     operations = compose("compose.operations.yaml")
+    https = compose("compose.https.yaml")
+    migrating = compose("compose.operations-https.yaml")
     backup = compose("compose.backup.yaml")
     assert set(backup) == {"backup"}
     assert set(operations) - set(public) == {"panel-tunnel", "books-mcp-read"}
+    assert set(https) == set(public)
+    assert set(migrating) == set(operations)
+    for service in operations.keys() - {"edge"}:
+        assert migrating[service] == operations[service]
+    for service in public.keys() - {"edge"}:
+        assert https[service] == public[service]
+    assert not migrating["edge"].get("ports")
+    assert migrating["edge"]["networks"] == operations["edge"]["networks"]
+    new_labels = https["edge"]["labels"]
+    assert new_labels["traefik.http.routers.books-test-mcp.rule"] == "Host(`mcp-books.example.org`)"
+    assert new_labels["traefik.http.routers.books-test-mcp.tls"] == "true"
+    assert new_labels["traefik.http.services.books-test-mcp.loadbalancer.server.port"] == "8081"
     for service, config in (operations | backup).items():
         assert not config.get("ports") and not config.get("env_file")
         assert ("proxy" in config["networks"]) == (service == "edge")
@@ -145,6 +160,8 @@ def test_first_boot_is_separate_and_private():
         ("compose.install.yaml", 16),
         ("compose.coolify.yaml", 8),
         ("compose.operations.yaml", 8),
+        ("compose.https.yaml", 8),
+        ("compose.operations-https.yaml", 8),
         ("compose.panel.yaml", 8),
         ("compose.backup.yaml", 2),
     ],

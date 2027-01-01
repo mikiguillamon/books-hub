@@ -1,0 +1,3 @@
+# Catalog and MCP publish separate HTTPS hosts through the existing Traefik proxy.
+include:
+  - path: [compose.yaml, compose.traefik.yaml, compose.mcp-ingress.yaml]

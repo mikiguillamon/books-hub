@@ -23,6 +23,10 @@
 
 El [contrato MCP](mcp.md), la [decisión de arquitectura](adr/0004-books-hub-mcp.md) y el [procedimiento de reversión](runbook.md#revertir-la-actualización-del-mcp) documentan el candidato. Los cambios se aplicaron sobre la base `08a1034` en la copia de trabajo. El despliegue auditado y la configuración del gateway permanecen en la versión anterior.
 
+### Entrada HTTPS de Coolify
+
+La revisión `8b1107c` pasó CI y se desplegó en Coolify. La variante HTTPS posterior añade un origen para credenciales expresamente habilitadas. En el ensayo sintético pasaron 336 pruebas de Python, ocho pruebas de Node, la pila Lima, la restauración de restic y los controles de siete SBOM. La prueba sobre Nginx denegó claves antiguas y rutas administrativas en el origen MCP y verificó que el relay anterior descarta la cabecera de acceso público enviada por clientes. Consulta la [secuencia de migración](infra.md#mcp-público-por-https).
+
 ## Evidencia de federación anterior a esta actualización
 
 **Estado de la federación** · Versión para promoción por CI. Este informe reúne pruebas reproducibles, sin datos de instalaciones privadas. Falta confirmar recepción en equipos físicos. El historial de diciembre se conserva separado para distinguir las pruebas anteriores.

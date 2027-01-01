@@ -1,0 +1,13 @@
+services:
+  edge:
+    labels:
+      - "traefik.http.services.${LIBRARY_ROUTE:?unique router}-mcp.loadbalancer.server.port=8081"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp.rule=Host(`${LIBRARY_MCP_DOMAIN:?dedicated MCP host}`)"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp.entrypoints=https"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp.service=${LIBRARY_ROUTE}-mcp"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp.tls=true"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp-http.rule=Host(`${LIBRARY_MCP_DOMAIN}`)"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp-http.entrypoints=http"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp-http.service=${LIBRARY_ROUTE}-mcp"
+      - "traefik.http.routers.${LIBRARY_ROUTE}-mcp-http.middlewares=${LIBRARY_ROUTE}-redirect"

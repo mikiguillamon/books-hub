@@ -30,7 +30,11 @@ async def probe(host):
         assert client.get("/health").status_code == 403
         assert client.post("/mcp").status_code == 401
         for scope, code in (("panel", 401), ("write", 403)):
-            headers = {"Authorization": "Bearer " + reader[scope], "X-Library-Read-Only": ""}
+            headers = {
+                "Authorization": "Bearer " + reader[scope],
+                "X-Library-Read-Only": "",
+                "X-Library-Public-Mcp": "1",
+            }
             assert client.post("/mcp", headers=headers).status_code == code
         assert client.post("/mcp", headers={"Origin": "https://example.org"}).status_code == 403
 

@@ -126,6 +126,7 @@ def setup(tmp_path):
                     kind="individual",
                     permissions=sc,
                     libraries=[1],
+                    public_https=True,
                 ),
                 dict(
                     id="shared",
@@ -188,6 +189,22 @@ def tick(lib, lane="all"):
     with lib.ledger.tx() as db:
         db.execute("UPDATE jobs SET due=0")
     return Worker(lib).tick(lane)
+
+
+def test_public_https_requires_an_explicit_grant(setup):
+    _, _, _, app = setup
+    with app() as client:
+        edge = {"X-Library-Public-Mcp": "1", "X-Library-Read-Only": "1"}
+        tools = rpc(client, "i", "tools/list", {}, **edge)["tools"]
+        assert "library_upload_begin" in {tool["name"] for tool in tools}
+        assert "library_admin_health" not in {tool["name"] for tool in tools}
+        for key in ("s", "w", "a"):
+            assert client.post("/mcp", headers=headers(key, **edge)).status_code == 403
+        assert client.post("/mcp", headers=headers("p", **edge)).status_code == 401
+        assert (
+            client.post("/mcp", headers=headers("i", **{"X-Library-Read-Only": "1"})).status_code
+            == 403
+        )
 
 
 def test_native_mcp_discovery_and_verified_delivery(setup):

@@ -41,6 +41,7 @@ class Credential(BaseModel):
     permissions: list[Permission] = Field(min_length=1, max_length=13)
     libraries: list[int] | None = Field(default=None, max_length=100)
     devices: list[str] | None = Field(default=None, max_length=100)
+    public_https: bool = False
 
     def grant(self, owner):
         require(
@@ -58,6 +59,7 @@ class Credential(BaseModel):
             frozenset(self.permissions),
             None if self.libraries is None else frozenset(self.libraries),
             None if self.devices is None else frozenset(self.devices),
+            public_https=self.public_https,
         )
 
 
@@ -70,6 +72,7 @@ class Grant:
     libraries: frozenset[int] | None = None
     devices: frozenset[str] | None = None
     legacy: str = ""
+    public_https: bool = False
 
     def library(self, ident):
         require(self.libraries is None or ident in self.libraries)

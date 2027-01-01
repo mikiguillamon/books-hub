@@ -85,9 +85,14 @@ class Guard:
             identity = self.mcp_keys.get(auth[7:])
             if not identity:
                 return await deny(401)
-            # The private relay overwrites this flag. It can only narrow access.
-            if headers.get("x-library-read-only") and (
-                path != "/mcp" or not identity.permissions <= READ
+            # The two relays set their own markers and discard caller-supplied values.
+            public_https = headers.getlist("x-library-public-mcp") == ["1"]
+            if public_https and not identity.public_https:
+                return await deny(403)
+            if (
+                not public_https
+                and headers.get("x-library-read-only")
+                and (path != "/mcp" or not identity.permissions <= READ)
             ):
                 return await deny(403)
             scope["library_identity"] = identity

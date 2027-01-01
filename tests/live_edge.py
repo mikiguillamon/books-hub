@@ -55,6 +55,9 @@ def check_reader(client):
 
 
 def check():
+    import json
+    import os
+
     import httpx
 
     # Never leave the isolated Compose network.
@@ -93,6 +96,17 @@ def check():
             if not {"httponly", "samesite=lax", "secure"} <= attrs:
                 raise SystemExit("Unsafe cookie flags")
         check_reader(client)
+    with httpx.Client(base_url="http://edge:8081", trust_env=False, timeout=10) as client:
+        assert client.get("/mcp").status_code == 401
+        assert client.get("/mcp?key=invalid").status_code == 404
+        for path in ("/", "/control", "/metrics", "/api/v1/books"):
+            assert client.get(path).status_code == 404
+        user = json.loads(os.environ["LIBRARY_USERS"])[0]
+        for scope in ("panel", "read", "write"):
+            assert client.post(
+                "/mcp",
+                headers={"Authorization": "Bearer " + user[scope], "X-Library-Public-Mcp": "0"},
+            ).status_code == (401 if scope == "panel" else 403)
     print("OK edge, anonymous access, blocked routes, cache and cookie flags")
 
 
