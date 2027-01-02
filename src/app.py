@@ -31,10 +31,11 @@ from .library.browser_upload import UPLOAD, UPLOADS, BrowserUpload
 from .library.catalog_session import CatalogSession
 from .library.cwa import CWA, CWAError
 from .library.intake import CHUNK_LIMIT, DEFAULT_IMPORT_BYTES, MAX_IMPORT_BYTES, IntakeProblem
+from .library.kindle import SEND_TO_KINDLE_WEB
 from .library.kindle_inventory import deletion_status, inventory, record
 from .library.ledger import Ledger, Problem, job, now, require, uid
 from .library.mail import Mailer
-from .library.service import Library
+from .library.service import Library, quarantined_epub
 from .library.worker import Worker
 from .mcp.auth import READ, Credential, legacy_grant
 from .mcp.catalog import KindleObservation, MetadataBatch, MetadataPreview
@@ -184,6 +185,8 @@ class Panel:
             shelves=shelves,
             offline=offline,
             delivery=self.lib.mailer.enabled,
+            kindle_web_url=SEND_TO_KINDLE_WEB,
+            can_revalidate=quarantined_epub,
             owner_mode=self.lib.owner_library_id is not None,
             kindle_inventory=inventory(self.lib, owner)
             if self.lib.owner_library_id is not None

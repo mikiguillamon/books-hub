@@ -242,7 +242,8 @@ def _stage(archive, opf, fields, cover_id, limit):
 
 def prepare_edition(data: bytes, item: dict, limit: int) -> tuple[bytes, dict]:
     """Admit a web EPUB. Report conflicts instead of replacing existing metadata."""
-    cleaned = validate(data, "epub", limit)
+    repairs = []
+    cleaned = validate(data, "epub", limit, repairs=repairs)
     try:
         with ZipFile(io.BytesIO(cleaned)) as archive:
             opf, root = package(archive)
@@ -336,6 +337,8 @@ def prepare_edition(data: bytes, item: dict, limit: int) -> tuple[bytes, dict]:
             )
             if fields or cover_id:
                 cleaned = _stage(archive, opf, fields, cover_id, limit)
+            if repairs:
+                info["repairs"] = repairs
             return cleaned, info
     except Exception as exc:
         raise InvalidBook() from exc

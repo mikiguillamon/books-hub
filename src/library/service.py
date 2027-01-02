@@ -9,7 +9,15 @@ from pathlib import Path
 from src.providers.manager import Manager
 
 from .edition import prepare_edition
-from .ingest import ActiveBookContent, ArchiveLimitExceeded, InvalidBook, digest, store, validate
+from .ingest import (
+    EPUB_REPAIR_REVISION,
+    ActiveBookContent,
+    ArchiveLimitExceeded,
+    InvalidBook,
+    digest,
+    store,
+    validate,
+)
 from .intake import DEFAULT_IMPORT_BYTES, IntakeProblem
 from .kindle import normalized
 from .kindle_inventory import deletion_preview, deletion_status
@@ -38,6 +46,9 @@ def public(j):
         "request_status",
         "receipt",
         "repaired",
+        "repairs",
+        "recovery_of",
+        "recovery_job_id",
         "delivery_ids",
         "provider",
         "quality",
@@ -70,6 +81,21 @@ KINDLE_DELETE_NOTICE = (
     "identificar la copia exacta. La eliminación permanente de una compra exige una confirmación "
     "específica por la posible pérdida de acceso."
 )
+
+
+def quarantined_epub(j):
+    data = j["data"]
+    filename = data.get("browser_name") or data.get("transfer", {}).get("name", "")
+    fmt = data.get("format") or Path(filename).suffix.lower()[1:]
+    return (
+        j["kind"] == "import"
+        and j["state"] == "quarantined"
+        and data.get("source") == "upload"
+        and not data.get("remote")
+        and not data.get("recovery_of")
+        and fmt == "epub"
+        and re.fullmatch(r"[a-f0-9]{64}", data.get("sha256", "")) is not None
+    )
 
 
 def claim(db, j, category, token):
@@ -401,9 +427,12 @@ class Library:
             elif agent:
                 transfer = j["data"].get("transfer", {})
                 require(
-                    (j["state"], transfer.get("mode"))
-                    in {("awaiting_file", "binary"), ("downloading", "reference")}
-                    and now() - j["created"] < 900,
+                    (j["state"] == "downloading" and transfer.get("mode") == "quarantine")
+                    or (
+                        (j["state"], transfer.get("mode"))
+                        in {("awaiting_file", "binary"), ("downloading", "reference")}
+                        and now() - j["created"] < 900
+                    ),
                     "ticket_invalid",
                 )
                 if transfer.get("size") not in (None, len(data)):
@@ -422,10 +451,13 @@ class Library:
         fmt = Path(filename).suffix.lower()[1:]
         meta = j["data"]
         meta.update(
-            source=meta.get("provider", "folder") if folder else "upload", sha256=digest(data)
+            source=meta.get("provider", "folder") if folder else "upload",
+            sha256=digest(data),
+            format=fmt,
         )
         try:
             try:
+                repairs = []
                 if agent and fmt == "epub":
                     cleaned, meta["quality"] = prepare_edition(data, {}, self.limit)
                     meta["edition"] = {"format": fmt}
@@ -435,7 +467,10 @@ class Library:
                 else:
                     if "edition" in meta:
                         require(fmt == meta["edition"]["format"], "invalid_document")
-                    cleaned = validate(data, fmt, self.limit)
+                    cleaned = validate(data, fmt, self.limit, repairs=repairs)
+                repairs = meta.get("quality", {}).get("repairs", repairs)
+                if repairs:
+                    meta["repairs"] = repairs
             except InvalidBook as exc:
                 store(self.ledger.root, "quarantine", data, "blocked")
                 with self.ledger.tx() as db:
@@ -462,7 +497,6 @@ class Library:
             if self.owner_library_id is not None and fmt == "epub":
                 meta["embedded_series"] = epub_series(cleaned)
             meta.update(
-                format=fmt,
                 staged=digest(cleaned),
                 repaired=meta.get("quality", {}).get("repaired", data != cleaned),
             )
@@ -495,7 +529,8 @@ class Library:
                 )
                 meta.update(diagnostic=problem.diagnostic, error_phase="admission")
                 with self.ledger.tx() as db:
-                    transition(db, j, "awaiting_file", problem.code)
+                    state = "failed" if "recovery_of" in meta else "awaiting_file"
+                    transition(db, j, state, problem.code)
                 return public(j)
             with self.ledger.tx() as db:
                 transition(db, j, "failed", "storage_failure")
@@ -644,6 +679,26 @@ class Library:
         with self.ledger.tx() as db:
             j = job(db, owner, ident)
             data, state = j["data"], j["state"]
+            if action == "revalidate_import":
+                require(quarantined_epub(j), "quarantine_not_recoverable")
+                params = {"library_id": data["library_id"], "recovery_of": ident}
+                result, fresh = reserve(
+                    db,
+                    owner,
+                    "import",
+                    f"quarantine/v{EPUB_REPAIR_REVISION}/{ident}",
+                    params,
+                    "queued",
+                    dict(
+                        params,
+                        transfer={"mode": "quarantine", "sha256": data["sha256"]},
+                        destinations=[],
+                    ),
+                )
+                if fresh:
+                    data["recovery_job_id"] = result["id"]
+                    transition(db, j, state, j["error"])
+                return public(result)
             if action == "confirm":
                 require(state == "smtp_accepted" and not data.get("receipt"))
                 d = device(db, owner, data["device_id"], False)

@@ -12,9 +12,9 @@ from starlette.testclient import TestClient
 from src.app import Identity, build
 from src.library.attachment_http import REFERENCE_TOOLS, OriginPolicy
 from src.library.cwa import CWAError
-from src.library.ingest import ActiveBookContent, InvalidBook, digest, validate
+from src.library.ingest import ActiveBookContent, InvalidBook, digest, store, validate
 from src.library.kindle_inventory import inventory, record
-from src.library.ledger import Ledger, job, now, transition
+from src.library.ledger import Ledger, job, now, reserve, transition
 from src.library.service import Library
 from src.library.worker import Worker
 from src.providers import Catalog
@@ -194,6 +194,94 @@ def tick(lib, lane="all"):
     with lib.ledger.tx() as db:
         db.execute("UPDATE jobs SET due=0")
     return Worker(lib).tick(lane)
+
+
+def historical_quarantine(lib, content):
+    saved = store(lib.ledger.root, "quarantine", content, "blocked")
+    with lib.ledger.tx() as db:
+        j, _ = reserve(
+            db,
+            1,
+            "import",
+            "historic-attachment",
+            {},
+            "quarantined",
+            {
+                "library_id": 1,
+                "source": "upload",
+                "sha256": digest(content),
+                "transfer": {"mode": "reference", "name": "attachment.epub"},
+            },
+        )
+        transition(db, j, "quarantined", "invalid_document")
+    return j["id"], saved
+
+
+def test_revalidate_quarantined_epub_is_durable_and_uses_same_admission(setup):
+    lib, source, _, app = setup
+    content = rewrite_epub(EPUB, chapter=lambda data: data.replace(b"</p>", b"&nbsp;</p>"))
+    original, saved = historical_quarantine(lib, content)
+    lib.clients[1].download = lambda *args: lib.clients[1].raw
+    args = dict(job_id=original, action="revalidate_import", idempotency_key="revalidate-original")
+    with app() as client:
+        assert "error" in call(client, "b", "library_manage_job", **args)
+        assert call(client, "x", "library_manage_job", **args)["error"] == "not_found"
+        recovery = call(client, "a", "library_manage_job", **args)["result"]
+        assert recovery["state"] == "queued" and recovery["recovery_of"] == original
+        retry = call(
+            client, "a", "library_manage_job", **(args | {"idempotency_key": "another-key"})
+        )
+        assert retry["result"]["job_id"] == recovery["job_id"]
+    with lib.ledger.tx() as db:
+        transition(db, job(db, 1, recovery["job_id"]), "receiving")
+        db.execute("UPDATE jobs SET created=? WHERE id=?", (now() - 1800, recovery["job_id"]))
+    lib.ledger.close()
+    lib.ledger = Ledger(lib.ledger.root)
+    with app() as client:
+        assert tick(lib, "download") and tick(lib, "effects") and tick(lib, "effects")
+        checked = call(client, "a", "library_job_status", job_id=recovery["job_id"])["result"]
+        assert checked["state"] == "ready", checked
+        assert checked["repairs"] == ["xhtml_entities"]
+        assert checked["sha256"] == digest(content) and saved.read_bytes() == content
+        assert lib.clients[1].uploads == 1 and not lib.mailer.send.called and not source.called
+        older = call(client, "a", "library_job_status", job_id=original)["result"]
+        assert older["state"] == "quarantined" and older["recovery_job_id"] == checked["job_id"]
+
+
+def test_revalidate_rejects_modified_quarantine_bytes(setup):
+    lib, _, _, app = setup
+    original, saved = historical_quarantine(lib, EPUB)
+    saved.chmod(0o600)
+    saved.write_bytes(EPUB + b"changed")
+    with app() as client:
+        started = call(
+            client,
+            "a",
+            "library_manage_job",
+            job_id=original,
+            action="revalidate_import",
+            idempotency_key="revalidate-synthetic",
+        )["result"]
+        assert tick(lib, "download")
+        checked = call(client, "a", "library_job_status", job_id=started["job_id"])["result"]
+        assert (checked["state"], checked["error"]) == ("failed", "storage_integrity")
+        assert lib.clients[1].uploads == 0
+
+
+def test_web_handoff_returns_private_download_and_official_upload_without_sending(setup):
+    lib, _, _, app = setup
+    with app() as client:
+        output = call(client, "a", "library_download_book", book_id=9, kindle_web=True)["result"]
+        assert output["download_path"] == "/files/9/epub"
+        assert output["kindle_web"] == {
+            "state": "manual_action",
+            "upload_url": "https://www.amazon.es/sendtokindle",
+            "max_file_bytes": 200_000_000,
+            "add_to_library": True,
+        }
+        assert client.get(output["download_path"], headers=headers("a")).content == EPUB
+        assert "error" in call(client, "b", "library_download_book", book_id=9, kindle_web=True)
+        assert not lib.mailer.send.called
 
 
 def rewrite_epub(book, *, chapter, ncx=None, large_member=None):

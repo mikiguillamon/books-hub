@@ -99,6 +99,12 @@ El objeto `diagnostic` de los errores de archivo incluye `component`, `retryable
 
 Un rechazo anterior a la reserva permite reutilizar la clave. Para un trabajo `awaiting_file`, repite la operación con la misma `idempotency_key`, la misma credencial y las mismas opciones, y presenta una URL nueva para el mismo `file_id`. También puedes cambiar el `file_id` cuando el trabajo ya se reservó con el mismo tamaño y SHA-256 declarados. La reserva dura 15 minutos. Si el trabajo ya alcanzó un efecto externo o un resultado incierto, consulta primero el catálogo y las entregas. Revisa [los estados y la reversión](runbook.md#revertir-la-actualización-del-mcp).
 
+### Reparar o recuperar un EPUB
+
+La admisión aplica las reparaciones conocidas antes de importar. Puede corregir el empaquetado del `mimetype`, reconstruir `container.xml` cuando el ZIP contiene un único OPF válido, normalizar entidades XHTML estándar a referencias numéricas y retirar un callback local vacío. Se vuelve a validar el resultado completo y se conserva el EPUB original. El trabajo devuelve `repairs` con las correcciones que aplicó. La admisión mantiene la cuarentena ante firmas que habría que modificar, contenido activo, archivos cifrados fuera de la ofuscación de fuentes admitida, recursos ambiguos y límites de seguridad superados.
+
+Para un EPUB de una subida propia que quedó guardado en cuarentena, llama a `library_manage_job` con `action=revalidate_import` y el `job_id` original. La misma opción está en **Actividad**. El nuevo trabajo enlaza el anterior en `recovery_of`, comprueba el SHA-256 custodiado y pasa por la admisión y deduplicación normales con `delivery=none`. Consultar o repetir la acción devuelve el mismo trabajo para esa revisión del validador. El resultado histórico queda disponible para identificar qué provocó la cuarentena. Si la nueva validación también lo aísla, consulta el diagnóstico antes de presentar otra edición.
+
 En ChatGPT, la instrucción de aceptación es **«Incorpora este adjunto a mi biblioteca, conserva el original y envíalo al Kindle verificado [etiqueta]»**. El agente debe usar la referencia entregada por el cliente, buscar posibles coincidencias, resolver el ID de la biblioteca y el dispositivo y consultar el trabajo y las entregas. `delivery=rules` aplica reglas autorizadas. `delivery=device` selecciona un destino y sustituye las reglas para esa importación. Con `delivery=none`, el EPUB puede llegar a `ready` con avisos de portada o índice si CWA conserva su edición. Para una transferencia de PDF con `delivery=none`, el estado `ready` exige comprobar el SHA-256 del PDF disponible en CWA. `review=true` detiene el trabajo después de la admisión. La aceptación SMTP significa que el servidor de correo aceptó el mensaje. La confirmación de recepción es un estado independiente.
 
 ### Configurar Intelligence Layer para adjuntos
@@ -122,6 +128,10 @@ Un cliente con acceso autorizado a los bytes del archivo, como un proceso de Cod
 4. Consulta `library_job_status`. `ready` incluye `book_id` y las entregas asociadas. `review`, `quarantined`, `uncertain` y `failed` incluyen el motivo. Si un efecto remoto es incierto, consulta primero el estado y concilia desde el canal de operación. La descarga mediante `library_download_book` devuelve otra ruta relativa, que exige la misma autorización al abrirla.
 
 Las rutas para bytes están disponibles en el origen HTTPS MCP con la misma credencial que hizo la reserva o tiene permiso de descarga. La prueba ChatGPT → Intelligence Layer debe utilizar las referencias del host u otro mecanismo de transporte autorizado a través de ese gateway. El transporte binario prueba la vía de clientes con acceso a bytes y no sustituye esa aceptación.
+
+## Preparar el envío web a Kindle
+
+Con los permisos `library:download` y `kindle:send`, llama a `library_download_book` con el `book_id` privado, `format=epub` o `format=pdf` y `kindle_web=true`. Books Hub devuelve la ruta autenticada de descarga y la página oficial de Amazon.es. Descarga el archivo, súbelo con la sesión de Amazon y activa **Añadir a mi biblioteca**. El resultado `manual_action` indica que queda pendiente ese paso. Registra una observación de inventario cuando veas el documento archivado. El portal admite hasta 200 MB por archivo. El tamaño admitido al importar a Books Hub y el límite de correo son independientes. [Ayuda oficial de Send to Kindle](https://digprjsurvey.amazon.co.uk/csad/help/node/G5WYD9SAF7PGXRNA).
 
 ### Libros ilustrados y archivos ZIP exteriores
 

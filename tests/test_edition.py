@@ -32,6 +32,38 @@ def book(entries):
     return data.getvalue()
 
 
+def test_recovers_missing_container_and_xhtml_entities_without_changing_other_parts():
+    entries = parts()
+    del entries["META-INF/container.xml"]
+    entries[PAGE] = entries[PAGE].replace(
+        b"</p>", b"&nbsp;&euro;<![CDATA[&nbsp;]]><!-- &euro; --></p>"
+    )
+    original = book(entries)
+    result, info = prepare_edition(original, {}, LIMIT)
+    assert info["repaired"] and info["repairs"] == ["xhtml_entities", "container_descriptor"]
+    assert reading_fingerprint(result)
+    assert prepare_edition(result, {}, LIMIT)[0] == result
+    with ZipFile(io.BytesIO(result)) as archive:
+        assert b"Book/package.opf" in archive.read("META-INF/container.xml")
+        assert b"&#160;&#8364;<![CDATA[&nbsp;]]><!-- &euro; -->" in archive.read(PAGE)
+        assert all(archive.read(path) == entries[path] for path in (OPF, TOC, "Book/cover.png"))
+
+
+@pytest.mark.parametrize("ambiguity", ["signed", "another_package", "unknown_entity"])
+def test_repair_does_not_guess_at_content_or_change_a_signed_package(ambiguity):
+    entries = parts()
+    if ambiguity == "signed":
+        entries["META-INF/signatures.xml"] = b"<signatures/>"
+        del entries["META-INF/container.xml"]
+    if ambiguity == "another_package":
+        entries["Book/second.opf"] = entries[OPF]
+        del entries["META-INF/container.xml"]
+    if ambiguity == "unknown_entity":
+        entries[PAGE] = entries[PAGE].replace(b"</p>", b"&nbsp;&unknown;</p>")
+    with pytest.raises(InvalidBook):
+        prepare_edition(book(entries), {}, LIMIT)
+
+
 def test_enrichment_preserves_original_identifier_text_and_reading_order():
     entries = parts()
     entries[OPF] = (
