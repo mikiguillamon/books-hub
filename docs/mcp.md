@@ -130,6 +130,12 @@ Un cliente con acceso autorizado a los bytes del archivo, como un proceso de Cod
 
 Las rutas para bytes están disponibles en el origen HTTPS MCP con la misma credencial que hizo la reserva o tiene permiso de descarga. La prueba ChatGPT → Intelligence Layer debe utilizar las referencias del host u otro mecanismo de transporte autorizado a través de ese gateway. El transporte binario prueba la vía de clientes con acceso a bytes y no sustituye esa aceptación.
 
+## Envío directo a Kindle
+
+Con el modo propietario y una sesión de Send to Kindle vinculada, llama a `library_send_to_kindle` con `book_id`, `idempotency_key` y `delivery_method="direct"`. `format` permite `epub` o `pdf`. La cuenta vinculada recibe una única solicitud de archivado para sus dispositivos Kindle compatibles. El límite local del transporte es 100.000.000 bytes. El servicio de Amazon puede aplicar condiciones adicionales.
+
+Consulta `library_job_status`. `direct_accepted` indica que Amazon devolvió un identificador de aceptación. Verifica el archivo en la biblioteca de Amazon antes de registrar su referencia de inventario. `uncertain` bloquea una segunda entrega automática de la misma edición a la cuenta. Las credenciales con destinos limitados conservan su restricción. [Configuración del propietario](books-hub-kindle.md#envío-directo-http).
+
 ## Preparar el envío web a Kindle
 
 Con los permisos `library:download` y `kindle:send`, llama a `library_download_book` con el `book_id` privado, `format=epub` o `format=pdf` y `kindle_web=true`. Books Hub devuelve la ruta autenticada de descarga y la página oficial de Amazon.es. Descarga el archivo, súbelo con la sesión de Amazon y activa **Añadir a mi biblioteca**. El resultado `manual_action` indica que queda pendiente ese paso. Registra una observación de inventario cuando veas el documento archivado. El portal admite hasta 200 MB por archivo. El tamaño admitido al importar a Books Hub y el límite de correo son independientes. [Ayuda oficial de Send to Kindle](https://digprjsurvey.amazon.co.uk/csad/help/node/G5WYD9SAF7PGXRNA).

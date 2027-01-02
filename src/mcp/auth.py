@@ -123,6 +123,8 @@ def check_job(lib, grant, j, *, effect=False):
     data = j["data"]
     if j["kind"] == "kindle_observation":
         require(grant.libraries is None and grant.devices is None, "not_found")
+    if data.get("delivery_method") == "direct":
+        require(not grant.legacy and grant.devices is None, "not_found")
     if effect:
         require(JOB_PERMISSION.get(j["kind"]) in grant.permissions)
         if j["kind"] == "request" or "result_id" in data:

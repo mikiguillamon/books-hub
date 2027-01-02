@@ -23,6 +23,7 @@ from .ingest import (
 )
 from .intake import DEFAULT_IMPORT_BYTES, IntakeProblem
 from .kindle import normalized
+from .kindle_direct import KindleDirect
 from .kindle_inventory import deletion_preview, deletion_status
 from .ledger import Problem, event, existing_job, job, now, require, reserve, transition, uid
 from .metadata import epub_series, suggest_metadata
@@ -57,6 +58,7 @@ def public(j):
         "provider",
         "quality",
         "delivery_error",
+        "delivery_method",
         "version",
         "progress",
         "correlation_id",
@@ -134,12 +136,16 @@ class Library:
         attachment_hosts=None,
         attachment_policy=None,
         attachment_transport=None,
+        kindle_direct_enabled=False,
     ):
         self.manager = Manager(ledger, limit, provider_key, contact, transport)
         self.shared = {}
         self.ledger, self.clients, self.catalogs = ledger, clients, catalogs
         self.mailer, self.url, self.limit = mailer, url.rstrip("/"), limit
         self.owner_library_id = owner_library_id
+        self.kindle_direct = KindleDirect(
+            ledger, provider_key, enabled=kindle_direct_enabled and owner_library_id is not None
+        )
         self.admission = Lock()
         self.grants = {}
         self.provider_admins = set()
@@ -563,7 +569,7 @@ class Library:
         owner,
         key,
         book_id,
-        device_id,
+        device_id=None,
         *,
         test=False,
         reason="",
@@ -571,18 +577,33 @@ class Library:
         version=None,
         source=None,
         expected_hash=None,
+        delivery_method="smtp",
+        format="epub",
     ):
-        require(self.mailer.enabled, "delivery_disabled")
+        require(delivery_method in ("smtp", "direct"))
+        direct = delivery_method == "direct"
+        if direct:
+            require(self.owner_library_id is not None and not test and not device_id)
+            require(format in ("epub", "pdf"), "unsupported_format")
+        else:
+            require(self.mailer.enabled, "delivery_disabled")
+            require(format == "epub" and device_id, "device_required")
         if test:
             book_id = None
             book = {"last_modified": None}
         else:
             book = self.clients[owner].get_book(book_id)
             require(self.can_send(owner, book), "distribution_denied")
-            require("EPUB" in book["formats"], "conversion_required")
+            require(format.upper() in book["formats"], "conversion_required")
         params = dict(book_id=book_id, device_id=device_id, test=test, reason=reason, rule=rule)
+        if direct:
+            params.update(delivery_method=delivery_method, format=format)
         with self.ledger.tx() as db:
-            target = device(db, owner, device_id, verified=not test)
+            if direct:
+                account, revision, _ = self.kindle_direct.session(owner, db)
+            else:
+                target = device(db, owner, device_id, verified=not test)
+                account = target["account"]
             if test:
                 require(not target["verified"])
                 require(
@@ -596,11 +617,14 @@ class Library:
                 )
             data = dict(
                 params,
-                account=target["account"],
+                account=account,
                 source=source,
                 version=version or book["last_modified"],
-                message_id=make_msgid(domain=self.mailer.sender.split("@")[-1]),
             )
+            if direct:
+                data["direct_revision"] = revision
+            else:
+                data["message_id"] = make_msgid(domain=self.mailer.sender.split("@")[-1])
             if expected_hash:
                 data["sha256"] = expected_hash
             j, _ = reserve(db, owner, "send", key, params, "queued", data)
