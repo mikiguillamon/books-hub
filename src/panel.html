@@ -53,7 +53,15 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
   credential_required='Introduce credenciales para este origen.',
   provider_key_required='Configura PROVIDER_KEY antes de guardar una credencial.',
   invalid_endpoint='Usa una URL HTTPS pública sin parámetros, usuario ni puerto.',
-  provider_unavailable='La fuente no respondió correctamente. Reintenta más tarde.'
+  provider_unavailable='La fuente no respondió correctamente. Reintenta más tarde.',
+  kindle_direct_signin_required='Inicia el alta en esta sesión de Books Hub con el botón «Iniciar sesión en Amazon».',
+  kindle_direct_signin_expired='Caducó la solicitud de alta. Vuelve a pulsar «Iniciar sesión en Amazon» y usa la dirección de la nueva pestaña.',
+  kindle_direct_invalid_redirect='Copia la dirección completa de la pestaña que abrió el botón de Books Hub, una vez terminado el inicio de sesión en Amazon.',
+  kindle_direct_exchange_rejected='Amazon rechazó el código de inicio de sesión. Empieza una nueva conexión desde el panel y usa solo la dirección de ese intento.',
+  kindle_direct_registration_rejected='Amazon aceptó el inicio de sesión, pero rechazó el registro del cliente de envío.',
+  kindle_direct_amazon_unavailable='Amazon no pudo completar la conexión en este momento. Comprueba el estado antes de iniciar otro intento.',
+  kindle_direct_signin_failed='Books Hub recibió la dirección, pero no pudo completar el alta de Amazon.',
+  kindle_direct_session_unavailable='La sesión no pudo comprobar la lista de dispositivos Kindle de tu cuenta.'
 ).get(error,'No se pudo completar la operación ('~error~').')}}</aside>{% endif %}
 {% if not name %}
 <section class="login"><small>BIBLIOTECA PERSONAL</small><h1>Mis envíos</h1><p>Accede con la clave privada de tu panel.</p>
@@ -152,7 +160,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 <form method="post">{{hidden('kindle_direct_disconnect')}}<button>Desconectar sesión</button></form>
 {% else %}
 <form method="post" target="_blank" rel="noopener">{{hidden('kindle_direct_begin')}}
-<p>Abre Amazon en otra pestaña e inicia sesión en tu cuenta. Vuelve aquí para completar el alta.</p>
+<p>Inicia sesión en la pestaña de Amazon que abre este botón. Al terminar, copia su dirección completa y pégala solo en este panel. Tienes diez minutos desde que abres Amazon.</p>
 <button>Iniciar sesión en Amazon</button></form>
 <form method="post">{{hidden('kindle_direct_finish')}}
 <label>Dirección final de Amazon<input name="redirect" type="password" autocomplete="off" maxlength="8192" required></label>

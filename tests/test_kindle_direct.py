@@ -1,14 +1,17 @@
 import json
 from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 import pytest
 from cryptography.fernet import Fernet
+from stkclient import api
 
-from src.library.kindle_direct import KindleDirect, _process
+from src.library.kindle_direct import KindleDirect, _process, _signin_error
 from src.library.ledger import Ledger, Problem, job, transition
 from src.library.service import Library
 from src.mcp.auth import Grant, check_job
@@ -176,3 +179,64 @@ def test_generated_seed_enables_direct_without_a_provider_key(library, monkeypat
     assert (
         KindleDirect(lib.ledger, enabled=True, seed="Z" * 64).status(1)["state"] == "needs_session"
     )
+
+
+RETURN_TO = "https://www.amazon.com/gp/sendtokindle"
+CALLBACK = (
+    RETURN_TO
+    + "?openid.assoc_handle=amzn_device_na&openid.mode=id_res"
+    + "&openid.oa2.authorization_code=synthetic-return"
+)
+
+
+def test_finish_accepts_the_return_url_and_custodies_a_successful_session(library):
+    lib, invoke = library
+    process = Mock(returncode=0)
+    process.poll.return_value = None
+    process.communicate.return_value = (json.dumps({"session": json.dumps(SESSION)}), None)
+    lib.kindle_direct.pending[1] = ("same-browser", process, urlsplit(RETURN_TO))
+    lib.kindle_direct.finish_signin(1, "same-browser", " " + CALLBACK + " ")
+    process.communicate.assert_called_once_with(json.dumps(CALLBACK) + "\n", timeout=40)
+    assert lib.kindle_direct.status(1)["state"] == "configured"
+    assert 1 not in lib.kindle_direct.pending
+    invoke.assert_called_once_with("check", {"session": SESSION}, 30)
+
+
+def test_finish_reports_expired_process_without_submitting_the_code(library):
+    lib, invoke = library
+    process = Mock(returncode=0)
+    process.poll.return_value = 0
+    lib.kindle_direct.pending[1] = ("same-browser", process, urlsplit(RETURN_TO))
+    with pytest.raises(Problem, match="kindle_direct_signin_expired"):
+        lib.kindle_direct.finish_signin(1, "same-browser", CALLBACK)
+    process.communicate.assert_called_once_with()
+    assert not invoke.called and 1 not in lib.kindle_direct.pending
+    status = lib.kindle_direct.status(1)
+    assert status["last_signin_error"] == "kindle_direct_signin_expired"
+    assert "synthetic-return" not in repr(status)
+
+
+@pytest.mark.parametrize(
+    ("operation", "status", "code"),
+    [
+        ("token_exchange", 400, "kindle_direct_exchange_rejected"),
+        ("register_device_with_token", 403, "kindle_direct_registration_rejected"),
+        ("token_exchange", 503, "kindle_direct_amazon_unavailable"),
+        ("token_exchange", None, "kindle_direct_amazon_unavailable"),
+    ],
+)
+def test_signin_sdk_failures_are_distinguished_without_the_response(
+    monkeypatch, operation, status, code
+):
+    def reject(request):
+        if status is None:
+            raise URLError("synthetic network response with private detail")
+        raise HTTPError(
+            request.full_url, status, "synthetic private detail", {}, BytesIO(b"private")
+        )
+
+    monkeypatch.setattr("stkclient.api.urllib.request.urlopen", reject)
+    arguments = ("synthetic", "synthetic") if operation == "token_exchange" else ("synthetic",)
+    with pytest.raises((api.APIError, URLError)) as raised:
+        getattr(api, operation)(*arguments)
+    assert _signin_error(raised.value) == code

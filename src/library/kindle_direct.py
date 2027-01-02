@@ -3,10 +3,13 @@
 import json
 import re
 import select
+import socket
 import subprocess
 import sys
 from base64 import urlsafe_b64encode
 from threading import Lock
+from traceback import walk_tb
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -19,6 +22,15 @@ from .ledger import Problem, require, uid
 SESSION_LIMIT = 24 * 1024
 SEND_LIMIT = 100_000_000
 TARGET_LIMIT = 50
+SIGNIN_WINDOW = 600
+SIGNIN_ERRORS = frozenset(
+    {
+        "kindle_direct_exchange_rejected",
+        "kindle_direct_registration_rejected",
+        "kindle_direct_amazon_unavailable",
+        "kindle_direct_signin_failed",
+    }
+)
 
 
 class KindleDirect:
@@ -32,6 +44,7 @@ class KindleDirect:
         self.enabled = enabled and bool(key)
         self.cipher = Fernet(key) if self.enabled else None
         self.pending = {}
+        self.last_signin_error = {}
         self.lock = Lock()
 
     def begin_signin(self, owner, browser_session):
@@ -70,6 +83,7 @@ class KindleDirect:
                     "kindle_direct_signin_failed",
                 )
                 self.pending[owner] = (browser_session, process, expected_redirect)
+                self.last_signin_error.pop(owner, None)
                 return url
             except ValueError, KeyError, OSError, Problem:
                 process.kill()
@@ -77,11 +91,24 @@ class KindleDirect:
                 raise Problem("kindle_direct_signin_failed") from None
 
     def finish_signin(self, owner, browser_session, url):
+        try:
+            self._finish_signin(owner, browser_session, url)
+        except Problem as exc:
+            self.last_signin_error[owner] = exc.code
+            raise
+        self.last_signin_error.pop(owner, None)
+
+    def _finish_signin(self, owner, browser_session, url):
         require(self.enabled, "kindle_direct_disabled")
         with self.lock:
             pending = self.pending.get(owner)
             require(pending and pending[0] == browser_session, "kindle_direct_signin_required")
             _, process, expected = pending
+            if process.poll() is not None:
+                self.pending.pop(owner)
+                process.communicate()
+                raise Problem("kindle_direct_signin_expired")
+            url = url.strip()
             try:
                 actual = urlsplit(url)
                 codes = parse_qs(actual.query).get("openid.oa2.authorization_code", ())
@@ -98,12 +125,29 @@ class KindleDirect:
             self.pending.pop(owner)
         try:
             raw, _ = process.communicate(json.dumps(url) + "\n", timeout=40)
-            require(process.returncode == 0 and raw.strip(), "kindle_direct_signin_failed")
+            require(process.returncode == 0, "kindle_direct_signin_failed")
+            require(raw.strip(), "kindle_direct_signin_expired")
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise Problem("kindle_direct_amazon_unavailable") from None
         except OSError, subprocess.SubprocessError:
             process.kill()
             process.communicate()
             raise Problem("kindle_direct_signin_failed") from None
-        self.connect(owner, raw.encode())
+        try:
+            response = json.loads(raw)
+        except ValueError:
+            raise Problem("kindle_direct_signin_failed") from None
+        require(isinstance(response, dict), "kindle_direct_signin_failed")
+        if error := response.get("error"):
+            require(
+                isinstance(error, str) and error in SIGNIN_ERRORS, "kindle_direct_signin_failed"
+            )
+            raise Problem(error)
+        session = response.get("session")
+        require(isinstance(session, str), "kindle_direct_signin_failed")
+        self.connect(owner, session.encode())
 
     def _invoke(self, operation, info, timeout):
         result = subprocess.run(
@@ -139,7 +183,10 @@ class KindleDirect:
             config = self._read(owner, db)
         if config is not None:
             return {"state": "configured", "max_file_bytes": SEND_LIMIT}
-        return {"state": "needs_session" if self.enabled else "disabled"}
+        result = {"state": "needs_session" if self.enabled else "disabled"}
+        if self.enabled and (error := self.last_signin_error.get(owner)):
+            result["last_signin_error"] = error
+        return result
 
     def connect(self, owner, raw):
         require(self.enabled, "kindle_direct_disabled")
@@ -178,6 +225,7 @@ class KindleDirect:
             if pending := self.pending.pop(owner, None):
                 pending[1].kill()
                 pending[1].communicate()
+            self.last_signin_error.pop(owner, None)
         with self.ledger.tx() as db:
             db.execute("DELETE FROM bridge_settings WHERE name=?", (f"kindle_direct:{owner}",))
 
@@ -237,18 +285,37 @@ def _process(operation, payload):
     return {"state": "direct_accepted", "reference": receipt}
 
 
+def _signin_error(exc):
+    cause = exc.__cause__ or exc
+    if isinstance(cause, HTTPError):
+        if cause.code == 429 or cause.code >= 500:
+            return "kindle_direct_amazon_unavailable"
+        if 400 <= cause.code < 500:
+            for frame, _ in walk_tb(exc.__traceback__):
+                if frame.f_globals.get("__name__") != "stkclient.api":
+                    continue
+                if frame.f_code.co_name == "token_exchange":
+                    return "kindle_direct_exchange_rejected"
+                if frame.f_code.co_name == "register_device_with_token":
+                    return "kindle_direct_registration_rejected"
+    elif isinstance(cause, (URLError, TimeoutError, OSError)):
+        return "kindle_direct_amazon_unavailable"
+    return "kindle_direct_signin_failed"
+
+
 def _signin():
     from stkclient import OAuth2
 
     flow = OAuth2()
     print(json.dumps({"url": flow.get_signin_url()}), flush=True)
-    if select.select([sys.stdin], [], [], 300)[0]:
+    if select.select([sys.stdin], [], [], SIGNIN_WINDOW)[0]:
         try:
             response = json.loads(sys.stdin.readline(8192))
-            print(flow.create_client(response).dumps())
-        except Exception:
-            # Only the parent sees authenticated session data, and failures carry no details.
-            raise SystemExit(1) from None
+            socket.setdefaulttimeout(15)
+            print(json.dumps({"session": flow.create_client(response).dumps()}))
+        except Exception as exc:
+            # Only an allowlisted error code travels back. Responses can contain credentials.
+            print(json.dumps({"error": _signin_error(exc)}))
 
 
 if __name__ == "__main__":
