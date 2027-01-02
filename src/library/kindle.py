@@ -12,6 +12,18 @@ from defusedxml.ElementTree import fromstring
 
 from .ledger import require
 
+SEND_TO_KINDLE_WEB = "https://www.amazon.es/sendtokindle"
+SEND_TO_KINDLE_WEB_BYTES = 200_000_000
+
+
+def web_delivery():
+    return {
+        "state": "manual_action",
+        "upload_url": SEND_TO_KINDLE_WEB,
+        "max_file_bytes": SEND_TO_KINDLE_WEB_BYTES,
+        "add_to_library": True,
+    }
+
 
 def normalized(value):
     text = unicodedata.normalize("NFKC", value or "").casefold()

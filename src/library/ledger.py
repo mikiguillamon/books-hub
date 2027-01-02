@@ -201,6 +201,11 @@ class Ledger:
             db.execute(
                 "UPDATE jobs SET state='queued' WHERE state IN ('downloading','receiving') AND kind='import' AND json_extract(data,'$.result_id') IS NOT NULL"
             )
+            db.execute(
+                """UPDATE jobs SET state='queued',error=NULL WHERE state IN ('downloading','receiving')
+                AND kind='import' AND json_extract(data,'$.transfer.mode')='quarantine'
+                AND json_extract(data,'$.staged') IS NULL"""
+            )
             for row in db.execute("SELECT owner,id FROM jobs WHERE state='receiving'").fetchall():
                 transition(db, job(db, *row), "failed", "upload_interrupted")
 

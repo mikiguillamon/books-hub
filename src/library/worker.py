@@ -9,7 +9,7 @@ from src.providers import ProviderError
 
 from .cwa import CWAError
 from .edition import prepare_edition, reading_fingerprint
-from .ingest import InvalidBook, digest, store, validate
+from .ingest import InvalidBook, digest, read_quarantined, store, validate
 from .intake import IntakeProblem
 from .kindle import check_attachment, normalized, payload_id, useful_title
 from .kindle_inventory import deletion_preview
@@ -80,7 +80,7 @@ class Worker:
                 """SELECT owner,id FROM jobs WHERE state IN ('queued','processing')
                AND due<=? AND (?='all' OR ?=CASE WHEN
                 (kind='import' AND json_extract(data,'$.result_id') IS NOT NULL
-                 OR kind IN ('import','cover') AND json_extract(data,'$.transfer.mode')='reference')
+                 OR kind IN ('import','cover') AND json_extract(data,'$.transfer.mode') IN ('reference','quarantine'))
                 AND json_extract(data,'$.staged') IS NULL
                 THEN 'download' ELSE 'effects' END) ORDER BY due,created,rowid LIMIT 1""",
                 (now(), lane, lane),
@@ -97,9 +97,14 @@ class Worker:
                 and j["data"].get("transfer", {}).get("mode") == "reference"
                 and "staged" not in j["data"]
             )
+            recovery = (
+                j["kind"] == "import"
+                and j["data"].get("transfer", {}).get("mode") == "quarantine"
+                and "staged" not in j["data"]
+            )
             pending = self.lib.transfers.pending.pop(j["id"], None) if reference else None
             url, trace = pending or (None, None)
-            transition(db, j, "downloading" if folder or reference else "processing")
+            transition(db, j, "downloading" if folder or reference or recovery else "processing")
         owner = j["owner"]
         actor = j["data"].get("mcp_credential")
         context = mcp_actor.set(actor)
@@ -129,6 +134,12 @@ class Worker:
                     error = result["error"]
                     trace.diagnostic = result.get("diagnostic")
                 trace.record(error, j["id"])
+            elif recovery:
+                self.lib.require_upload(owner, j["data"]["library_id"])
+                data = read_quarantined(
+                    self.ledger.root, j["data"]["transfer"]["sha256"], self.lib.limit
+                )
+                self.lib.receive(owner, j["id"], "attachment.epub", data, agent=True)
             elif folder:
                 self.check_provider(j)
                 filename, data = self.lib.catalog(owner).acquire(j["data"]["result_id"])

@@ -112,8 +112,11 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% endfor %}</ul>{% endif %}
 </details>
 {% endif %}
-<details id="kindle" {{'open' if show_kindle}}><summary>Kindle y envíos · {{'Configurar' if delivery else 'Envío desactivado'}}</summary>
+<details id="kindle" {{'open' if show_kindle}}><summary>Kindle y envíos</summary>
 {% if not delivery %}<aside>Puedes registrar tu Kindle. El envío por correo está desactivado.</aside>{% endif %}
+<section><h2>Enviar a la nube de Kindle sin correo</h2>
+<p>Descarga el EPUB o PDF desde la ficha del catálogo. Súbelo en Amazon.es y marca «Añadir a tu biblioteca» para disponer de él en tus dispositivos. La web acepta hasta 200 MB por archivo.</p>
+<a href="{{kindle_web_url}}" target="_blank" rel="noopener noreferrer">Abrir Send to Kindle</a></section>
 <section id="devices"><h2>Cuentas y Kindle</h2>
 {% if owner_mode %}<p>Amazon.es · Destinos SMTP configurados en Books Hub. El inventario de la nube y la lista de dispositivos de Amazon requieren consulta en <a href="https://www.amazon.es/mycd">Gestionar contenido y dispositivos</a>.</p>{% endif %}
 {% if owner_mode and accounts %}
@@ -172,6 +175,8 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if j.error == 'check_cover' %} · Revisa la portada incluida en el EPUB. No se ha enviado.{% endif %}
 {% if j.data.edition %} · {{j.data.edition.title}} · {{j.data.provider}}{% endif %}
 {% if j.error=='edition_mismatch' %} · El archivo no coincide con la edición seleccionada. Revisa los datos del libro.{% endif %}
+{% if j.data.repairs %} · Se reparó una copia de lectura y se conservó el original.{% endif %}
+{% if j.data.recovery_job_id %} · Nueva validación: {{j.data.recovery_job_id}}{% endif %}
 {% if j.error=='check_toc' %} · Revisa el índice. No se ha enviado.{% endif %}
 {% if j.error in ('provider_disabled','result_not_found') %} · Vuelve a buscar la edición. La fuente ha cambiado o ha caducado el resultado.{% endif %}
 {% if j.error in ('provider_limit','provider_unavailable','provider_refused') %} · La fuente no está disponible. Cancela este trabajo antes de repetir la búsqueda.{% endif %}
@@ -197,6 +202,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% endif %}
 {% elif j.state=='approval' %}<pre>{{j.data|tojson(indent=2)}}</pre>{{button('approve',j.id,'Aprobar cambio','danger')}}{% endif %}
 {% if j.state in ['failed','approval','queued','downloading','review','awaiting_upload'] %}{{button('cancel',j.id,'Cancelar')}}{% endif %}
+{% if can_revalidate(j) %}{{button('revalidate_import',j.id,'Revisar el EPUB guardado')}}{% endif %}
 {% if j.state=='smtp_accepted' and not j.data.receipt %}{% if j.data.test %}{% for d in devices if d.id==j.data.device_id and d.enabled %}
 <form method="post" action="/control#jobs"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{j.id}}">
 <label>Código de prueba · {{d.account_label}} / {{d.label}}<input name="reason" required minlength="12" maxlength="12" autocomplete="one-time-code"></label>

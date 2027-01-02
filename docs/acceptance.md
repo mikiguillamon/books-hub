@@ -1,5 +1,9 @@
 # Informe de aceptación · 1 de enero de 2027
 
+## Recuperación de EPUB y envío web asistido
+
+La regresión usa un EPUB sintético en el que falta `container.xml` y hay entidades XHTML estándar sin declaración. Verifica una copia reparada, el original intacto, la preservación de texto y recursos ajenos a la reparación, y el rechazo de paquetes ambiguos o firmados. Otra prueba reproduce un trabajo de cuarentena histórico, vuelve a validar tras reabrir el ledger y comprueba una sola importación en CWA sin envío. La preparación web de Kindle usa la descarga privada existente y devuelve un paso manual a la página oficial de Amazon. [Contrato y recuperación](mcp.md#reparar-o-recuperar-un-epub) · [Opción web](mcp.md#preparar-el-envío-web-a-kindle).
+
 ## Diagnóstico MCP y compatibilidad EPUB
 
 Las pruebas nuevas reproducen la recepción de un EPUB con declaraciones XHTML 1.1 y NCX, una copia de lectura que retira un callback vacío aislado, fuentes IDPF con descriptor válido, entidades desconocidas, contenido activo y límites de descompresión. Las pruebas de contrato consultan el resultado final, verifican los bytes custodiados y aplican etiquetas tras la importación sin entrega. También comparan el límite anunciado con el efectivo para adjunto, lote, URL y subida binaria. La prueba mediante ChatGPT conserva como criterio que el adjunto se acepte en el cliente, el trabajo llegue a `ready` y el libro esté disponible en el catálogo. [Contrato y recuperación](mcp.md#diagnóstico-y-recuperación).

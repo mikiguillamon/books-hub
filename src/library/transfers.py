@@ -183,7 +183,7 @@ class Transfers:
                     coalesce(sum(state IN ('awaiting_file','queued','downloading','receiving')
                         AND json_extract(data,'$.staged') IS NULL),0)
                     FROM jobs WHERE owner=? AND created>?
-                    AND json_type(data,'$.transfer') IS NOT NULL""",
+                    AND json_extract(data,'$.transfer.mode') IN ('reference','binary')""",
                     (self.lib.limit, grant.owner, now() - 86400),
                 ).fetchone()
                 require(
@@ -407,7 +407,7 @@ class Transfers:
             rows = db.execute(
                 """SELECT owner,id,state FROM jobs WHERE kind IN ('import','cover')
                 AND state IN ('awaiting_file','queued') AND created<=?
-                AND json_type(data,'$.transfer') IS NOT NULL
+                AND json_extract(data,'$.transfer.mode') IN ('reference','binary')
                 AND json_extract(data,'$.staged') IS NULL""",
                 (now() - TTL,),
             ).fetchall()

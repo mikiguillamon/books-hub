@@ -142,6 +142,10 @@ class InspectFormat(Book):
     format: Literal["epub", "pdf"] = "epub"
 
 
+class DownloadFormat(InspectFormat):
+    kindle_web: bool = False
+
+
 class Convert(Write, Book):
     source_format: Literal["pdf", "docx", "mobi", "fb2", "cbz"]
 
@@ -175,7 +179,7 @@ class JobPage(Page):
 
 
 class JobAction(Write, Status):
-    action: Literal["approve", "cancel", "continue_import", "retry"]
+    action: Literal["approve", "cancel", "continue_import", "retry", "revalidate_import"]
     reason: str | None = Field(default=None, min_length=4, max_length=200)
     confirm_kindle: bool | None = None
 
@@ -337,9 +341,10 @@ TOOLS.update(
             "Propone eliminar un estante privado. Requiere aprobación explícita en el panel.",
         ),
         "library_download_book": (
-            InspectFormat,
+            DownloadFormat,
             "Indica la ruta privada de descarga de un PDF o EPUB "
-            "para clientes HTTP con la misma credencial.",
+            "para clientes HTTP con la misma credencial. Con kindle_web, prepara la carga "
+            "manual en la web oficial de Send to Kindle.",
         ),
         "library_convert_book": (
             Convert,
@@ -398,8 +403,9 @@ TOOLS.update(
         ),
         "library_manage_job": (
             JobAction,
-            "Aprueba una propuesta, cancela un trabajo pendiente, continúa una importación retenida a petición o "
-            "reintenta con motivo un envío rechazado de forma transitoria. "
+            "Aprueba, cancela o continúa trabajos. Con revalidate_import vuelve a admitir un EPUB "
+            "propio guardado en cuarentena y prepara su importación sin envío. "
+            "Con retry reintenta con motivo un envío rechazado de forma transitoria. "
             "Los efectos inciertos requieren conciliación.",
         ),
         "library_admin_health": (

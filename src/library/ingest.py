@@ -9,14 +9,19 @@ import stat
 import struct
 import tempfile
 import zipfile
+from html import escape
 from html.entities import name2codepoint
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
-from xml.etree.ElementTree import TreeBuilder
-from xml.parsers.expat import XML_PARAM_ENTITY_PARSING_ALWAYS
+from xml.etree.ElementTree import ParseError, TreeBuilder
+from xml.parsers.expat import XML_PARAM_ENTITY_PARSING_ALWAYS, errors
 
 from defusedxml.ElementTree import DefusedXMLParser
 from defusedxml.minidom import parseString
+
+from .ledger import Problem, require
+
+EPUB_REPAIR_REVISION = 1
 
 
 class InvalidBook(Exception):
@@ -63,6 +68,22 @@ def store(root: Path, group: str, data: bytes, suffix: str) -> Path:
     finally:
         Path(f.name).unlink(missing_ok=True)
     return target
+
+
+def read_quarantined(root, checksum, limit):
+    require(re.fullmatch(r"[a-f0-9]{64}", checksum), "storage_integrity")
+    path = root / "quarantine" / (checksum + ".blocked")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Problem("quarantine_unavailable") from None
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode), "quarantine_unavailable")
+        require(0 < info.st_size <= limit, "file_too_large")
+        data = source.read(limit + 1)
+    require(len(data) == info.st_size and digest(data) == checksum, "storage_integrity")
+    return data
 
 
 def safe_name(name):
@@ -260,7 +281,37 @@ def _docx_media(z):
     }
 
 
-def _inspect_parts(z, parsed, media):
+_XHTML_REF = re.compile(rb"(<!--|<!\[CDATA\[|<\?)|&([A-Za-z][A-Za-z0-9]{0,40});")
+_XML_END = {b"<!--": b"-->", b"<![CDATA[": b"]]>", b"<?": b"?>"}
+
+
+def _normalize_xhtml_entities(data):
+    out = bytearray()
+    at = 0
+    while match := _XHTML_REF.search(data, at):
+        out.extend(data[at : match.start()])
+        at = match.end()
+        if marker := match[1]:
+            end_marker = _XML_END[marker]
+            end = data.find(end_marker, at)
+            if end < 0:
+                return data
+            at = end + len(end_marker)
+            out.extend(data[match.start() : at])
+            continue
+        entity = match[2].decode("ascii")
+        code = (
+            name2codepoint.get(entity)
+            if entity not in {"amp", "lt", "gt", "quot", "apos"}
+            else None
+        )
+        out.extend(f"&#{code};".encode("ascii") if code is not None else match[0])
+    out.extend(data[at:])
+    return bytes(out)
+
+
+def _inspect_parts(z, parsed, media, *, repair_entities=False):
+    changes = {}
     for path in z.namelist():
         if path in parsed or path.endswith("/"):
             continue
@@ -284,7 +335,22 @@ def _inspect_parts(z, parsed, media):
             or mime.endswith(("+xml", "/xml"))
         ):
             body = z.read(path)
-            _parse_xml(body, html=html, base=path)
+            try:
+                _parse_xml(body, html=html, base=path)
+            except ParseError as exc:
+                if (
+                    not repair_entities
+                    or mime != "application/xhtml+xml"
+                    or exc.code != errors.codes[errors.XML_ERROR_UNDEFINED_ENTITY]
+                    or len(body) > 2_000_000
+                ):
+                    raise
+                repaired = _normalize_xhtml_entities(body)
+                if repaired == body:
+                    raise
+                _parse_xml(repaired, html=True, base=path)
+                changes[path] = repaired
+    return changes
 
 
 def _archive_repack(archive, changes, omitted=()):
@@ -299,6 +365,8 @@ def _archive_repack(archive, changes, omitted=()):
                     archive.read(member) if data is None else data,
                     compress_type=member.compress_type,
                 )
+        for path in changes.keys() - set(archive.namelist()):
+            new.writestr(zipfile.ZipInfo(path), changes[path])
     return out.getvalue()
 
 
@@ -411,7 +479,7 @@ def _remove_empty_script(archive, script, opf, media):
     return _archive_repack(archive, changes, (script,))
 
 
-def inspect_archive(data, fmt):
+def inspect_archive(data, fmt, *, repairs=None, allow_repair=True):
     check(data.startswith(b"PK\x03\x04"))
     # Bound central directory allocation before ZipFile builds its entry list.
     # Split and ZIP64 archives are outside our small document budgets.
@@ -452,9 +520,19 @@ def inspect_archive(data, fmt):
             _inspect_parts(z, {"word/document.xml", "[Content_Types].xml"}, _docx_media(z))
         if fmt != "epub":
             return data
-        root = _parse_xml(z.read("META-INF/container.xml"), tree=True).find(".//{*}rootfile")
-        check(root is not None)
-        opf = root.attrib["full-path"]
+        container = "META-INF/container.xml"
+        can_repair = allow_repair and "meta-inf/signatures.xml" not in names
+        has_container = container.casefold() in names
+        if has_container:
+            root = _parse_xml(z.read(container), tree=True).find(".//{*}rootfile")
+            check(root is not None)
+            opf = root.attrib["full-path"]
+        else:
+            packages = [
+                entry.filename for entry in entries if entry.filename.lower().endswith(".opf")
+            ]
+            check(can_repair and len(packages) == 1)
+            opf = packages[0]
         safe_name(opf)
         package = _parse_xml(z.read(opf), tree=True, repair_manifest=bool(scripts))
         check(package.find(".//{*}title") is not None and package.find(".//{*}itemref") is not None)
@@ -474,29 +552,47 @@ def inspect_archive(data, fmt):
             _validate_font_obfuscation(z, media)
         mime = b"application/epub+zip"
         if "mimetype" in names:
+            check(z.getinfo("mimetype").file_size <= 64)
             check(z.read("mimetype").strip() == mime)
+        fix_mime = not (
+            entries[0].filename == "mimetype"
+            and not entries[0].compress_type
+            and z.read("mimetype") == mime
+        )
         if scripts:
-            return inspect_archive(_remove_empty_script(z, scripts[0], opf, media), fmt)
-        _inspect_parts(z, {"META-INF/container.xml", opf}, media)
+            if not can_repair:
+                raise ActiveBookContent()
+            repaired = _remove_empty_script(z, scripts[0], opf, media)
+            if repairs is not None:
+                repairs.extend(["empty_script"] + (["mimetype"] if fix_mime else []))
+            return inspect_archive(repaired, fmt, repairs=repairs)
+        changes = _inspect_parts(z, {container, opf}, media, repair_entities=can_repair)
         paths = set(z.namelist())
         for section in package.findall(".//{*}spine/{*}itemref"):
             check(items[section.attrib["idref"]] in paths)
-        if "mimetype" in names:
-            if (
-                entries[0].filename == "mimetype"
-                and not entries[0].compress_type
-                and z.read("mimetype") == mime
-            ):
-                return data
-        # The original stays untouched. Repackage only this well-defined defect.
-        return _archive_repack(z, {})
+        if changes and repairs is not None:
+            repairs.append("xhtml_entities")
+        if not has_container:
+            changes[container] = (
+                '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">'
+                f'<rootfiles><rootfile full-path="{escape(opf)}" media-type="application/oebps-package+xml"/>'
+                "</rootfiles></container>"
+            ).encode("utf-8")
+            if repairs is not None:
+                repairs.append("container_descriptor")
+        if not (changes or fix_mime):
+            return data
+        check(can_repair)
+        if fix_mime and repairs is not None:
+            repairs.append("mimetype")
+        return inspect_archive(_archive_repack(z, changes), fmt, allow_repair=False)
 
 
-def validate(data: bytes, fmt: str, limit: int) -> bytes:
+def validate(data: bytes, fmt: str, limit: int, *, repairs=None) -> bytes:
     check(0 < len(data) <= limit)
     try:
         if fmt in ("epub", "cbz", "docx"):
-            data = inspect_archive(data, fmt)
+            data = inspect_archive(data, fmt, repairs=repairs)
         elif fmt == "pdf":
             check(data.startswith(b"%PDF-") and b"%%EOF" in data[-2048:])
             check(

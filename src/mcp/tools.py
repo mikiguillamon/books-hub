@@ -14,6 +14,7 @@ from src.library.cwa import CWAError
 from src.library.edition import prepare_edition
 from src.library.ingest import InvalidBook, digest, validate
 from src.library.intake import CHUNK_LIMIT, COVER_LIMIT, IntakeProblem
+from src.library.kindle import web_delivery
 from src.library.kindle_inventory import inventory, record
 from src.library.ledger import Problem, event, job, mcp_actor, require, reserve, transition, uid
 from src.library.service import public
@@ -280,7 +281,15 @@ def dispatch(lib, grant, name, p, trace=None, *, correlation_id=None):
             return {"formats": book["formats"]}
         case "library_download_book":
             require(p["format"].upper() in book["formats"], "format_not_found")
-            return {"download_path": f"/files/{p['book_id']}/{p['format']}", "format": p["format"]}
+            result = {
+                "download_path": f"/files/{p['book_id']}/{p['format']}",
+                "format": p["format"],
+            }
+            if p["kindle_web"]:
+                require("kindle:send" in grant.permissions)
+                lib.require_private_book(owner, book)
+                result["kindle_web"] = web_delivery()
+            return result
         case "library_convert_book" | "library_remove_format":
             convert = name == "library_convert_book"
             field = "source_format" if convert else "format"
@@ -323,6 +332,7 @@ def dispatch(lib, grant, name, p, trace=None, *, correlation_id=None):
             return {
                 "marketplace": "amazon.es",
                 "smtp": "enabled" if lib.mailer.enabled else "disabled",
+                "send_to_kindle_web": web_delivery(),
                 "cloud_session": "not_connected",
                 "capabilities": {
                     name: "manual_action"
