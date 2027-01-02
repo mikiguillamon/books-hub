@@ -12,7 +12,16 @@ from defusedxml.minidom import parseString
 
 from src.providers.normalize import isbn13, normalize_language
 
-from .ingest import InvalidBook, _BookParser, _BookXML, _parse_xml, check, validate
+from .ingest import (
+    InvalidBook,
+    _BookParser,
+    _BookXML,
+    _parse_xml,
+    check,
+    digest,
+    validate,
+    zip_stream,
+)
 from .kindle import package
 
 DC = "http://purl.org/dc/elements/1.1/"
@@ -76,7 +85,7 @@ def reading_fingerprint(data: bytes):
     result = hashlib.sha256()
     has_text = False
     try:
-        with ZipFile(io.BytesIO(data)) as archive:
+        with ZipFile(zip_stream(data)) as archive:
             opf, root = package(archive)
             paths = {
                 i.attrib["id"]: _part(opf, i.attrib["href"])
@@ -245,7 +254,7 @@ def prepare_edition(data: bytes, item: dict, limit: int) -> tuple[bytes, dict]:
     repairs = []
     cleaned = validate(data, "epub", limit, repairs=repairs)
     try:
-        with ZipFile(io.BytesIO(cleaned)) as archive:
+        with ZipFile(zip_stream(cleaned)) as archive:
             opf, root = package(archive)
             check(
                 root.tag == f"{{{OPF}}}package" and root.get("version", "").startswith(("2.", "3."))
@@ -333,7 +342,7 @@ def prepare_edition(data: bytes, item: dict, limit: int) -> tuple[bytes, dict]:
                 cover=cover,
                 enriched=list(fields) + (["cover"] if cover_id else []),
                 warnings=warnings,
-                repaired=cleaned != data,
+                repaired=cleaned is not data and digest(cleaned) != digest(data),
             )
             if fields or cover_id:
                 cleaned = _stage(archive, opf, fields, cover_id, limit)

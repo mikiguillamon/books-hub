@@ -1,5 +1,11 @@
 # Historial de cambios
 
+## 2 de enero de 2027 · Importación MCP de archivos grandes
+
+- El máximo configurable sube a 100.000.000 bytes. Las referencias descargadas, las subidas reanudables y las comprobaciones del archivo en staging se validan desde disco.
+- Las entradas MCP admiten un ZIP con un único EPUB o PDF, verifican el archivo recibido y deduplican por el libro interior.
+- Se documentan el ensayo con CWA, la reversión y las comprobaciones pendientes de integración con Amazon.es. [Plan de cierre](docs/plan-importacion-kindle.md)
+
 ## 1 de enero de 2027 · Federación de proveedores
 
 - Se añaden [búsqueda por ediciones](docs/federation.md), resultados progresivos, filtros, selección de destinos, lista de deseos, consulta programada y administración privada de fuentes.

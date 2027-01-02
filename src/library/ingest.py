@@ -45,6 +45,10 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def zip_stream(data):
+    return io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data
+
+
 def store(root: Path, group: str, data: bytes, suffix: str) -> Path:
     folder = root / group
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -59,7 +63,11 @@ def store(root: Path, group: str, data: bytes, suffix: str) -> Path:
         try:
             os.link(f.name, target)
         except FileExistsError:
-            check(not target.is_symlink() and target.read_bytes() == data)
+            fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, "rb") as previous:
+                info = os.fstat(previous.fileno())
+                check(stat.S_ISREG(info.st_mode) and info.st_size == len(data))
+                check(hashlib.file_digest(previous, "sha256").hexdigest() == target.stem)
         fd = os.open(folder, os.O_RDONLY)
         try:
             os.fsync(fd)
@@ -479,16 +487,21 @@ def _remove_empty_script(archive, script, opf, media):
     return _archive_repack(archive, changes, (script,))
 
 
-def inspect_archive(data, fmt, *, repairs=None, allow_repair=True):
-    check(data.startswith(b"PK\x03\x04"))
+def archive_directory(data):
+    check(data[:4] == b"PK\x03\x04")
     # Bound central directory allocation before ZipFile builds its entry list.
     # Split and ZIP64 archives are outside our small document budgets.
     end = data.rfind(b"PK\x05\x06", -65557)
-    check(end >= 0)
+    check(0 <= end <= len(data) - 22)
     disk, start, count, total, size, offset, comment = struct.unpack_from("<4H2IH", data, end + 4)
     check(disk == start == 0 and count == total and 0 < total <= 3000)
     check(size <= 4_000_000 and offset + size == end and end + 22 + comment == len(data))
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
+    return total
+
+
+def inspect_archive(data, fmt, *, repairs=None, allow_repair=True):
+    total = archive_directory(data)
+    with zipfile.ZipFile(zip_stream(data)) as z:
         entries = z.infolist()
         check(len(entries) == total)
         if sum(m.file_size for m in entries) > 120_000_000:
@@ -594,7 +607,7 @@ def validate(data: bytes, fmt: str, limit: int, *, repairs=None) -> bytes:
         if fmt in ("epub", "cbz", "docx"):
             data = inspect_archive(data, fmt, repairs=repairs)
         elif fmt == "pdf":
-            check(data.startswith(b"%PDF-") and b"%%EOF" in data[-2048:])
+            check(data[:5] == b"%PDF-" and b"%%EOF" in data[-2048:])
             check(
                 not re.search(rb"/(JavaScript|JS|Launch|EmbeddedFile|OpenAction|Encrypt)\b", data)
             )

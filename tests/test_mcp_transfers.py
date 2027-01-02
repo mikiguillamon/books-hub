@@ -13,6 +13,7 @@ from src.app import Identity, build
 from src.library.attachment_http import REFERENCE_TOOLS, OriginPolicy
 from src.library.cwa import CWAError
 from src.library.ingest import ActiveBookContent, InvalidBook, digest, store, validate
+from src.library.intake import MAX_IMPORT_BYTES
 from src.library.kindle_inventory import inventory, record
 from src.library.ledger import Ledger, job, now, reserve, transition
 from src.library.service import Library
@@ -1252,6 +1253,121 @@ def test_effective_limit_in_discovery_and_all_intake_routes(setup):
             assert response["diagnostic"]["limit_bytes"] == len(EPUB)
             assert response["diagnostic"]["declared_bytes"] == too_large
         assert not source.called
+
+
+def test_binary_finalize_accepts_the_offset_at_100_mb(setup):
+    import hashlib
+
+    lib, _, _, app = setup
+    lib.limit = MAX_IMPORT_BYTES
+    lib.transfers.folder.mkdir()
+    specimen = lib.ledger.root / "large.pdf"
+    with specimen.open("w+b") as output:
+        output.write(b"%PDF-1.7\n")
+        output.seek(MAX_IMPORT_BYTES - 6)
+        output.write(b"%%EOF\n")
+        output.seek(0)
+        checksum = hashlib.file_digest(output, "sha256").hexdigest()
+    with app() as client:
+        queued = call(
+            client,
+            "a",
+            "library_upload_begin",
+            filename="large.pdf",
+            size=MAX_IMPORT_BYTES,
+            sha256=checksum,
+            idempotency_key="resume-100-mb",
+            delivery="none",
+            library_id=1,
+        )["result"]
+        specimen.rename(lib.transfers.folder / queued["job_id"])
+        result = check_patch(client, "a", queued["transfer_path"], MAX_IMPORT_BYTES, b"")
+    assert result["state"] == "queued" and result["sha256"] == checksum
+    assert result["offset"] == MAX_IMPORT_BYTES
+    assert not list(lib.transfers.folder.iterdir())
+    assert (lib.ledger.root / "originals" / (checksum + ".pdf")).stat().st_size == MAX_IMPORT_BYTES
+
+
+def archive_with(*members, compression=ZIP_DEFLATED):
+    stream = io.BytesIO()
+    with ZipFile(stream, "w", compression=compression) as archive:
+        for name, body in members:
+            archive.writestr(name, body)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize(("extension", "book"), [("epub", EPUB), ("pdf", PDF)])
+def test_zip_reference_and_direct_binary_share_the_book_identity(setup, extension, book):
+    lib, source, _, app = setup
+    wrapper = archive_with((f"Edición/Libro.{extension}", book), ("metadata.opf", b"auxiliary"))
+    source.side_effect = lambda _: httpx.Response(
+        200, headers={"content-type": "application/zip"}, stream=httpx.ByteStream(wrapper)
+    )
+    args = reference(mime_type="application/zip", size=len(wrapper), sha256=digest(wrapper))
+    args["file"]["file_name"] = "books.zip"
+    with app() as client:
+        queued = call(client, "a", "library_import_file", delivery="none", **args)["result"]
+        assert tick(lib, "download")
+        staged = call(client, "a", "library_job_status", job_id=queued["job_id"])["result"]
+        assert staged["state"] == "queued"
+        assert staged["archive_sha256"] == digest(wrapper)
+        assert staged["sha256"] == digest(book) and staged["format"] == extension
+        assert (lib.ledger.root / "originals" / f"{digest(book)}.{extension}").read_bytes() == book
+        direct = call(
+            client,
+            "a",
+            "library_upload_begin",
+            filename=f"book.{extension}",
+            size=len(book),
+            sha256=digest(book),
+            idempotency_key="direct-copy",
+            delivery="none",
+            library_id=1,
+        )["result"]
+        duplicate = check_patch(client, "a", direct["transfer_path"], 0, book)
+        assert duplicate["error"] == "duplicate" and duplicate["duplicate_of"] == queued["job_id"]
+    assert lib.clients[1].uploads == 0
+
+
+@pytest.mark.parametrize(
+    ("members", "error"),
+    [
+        ([("a.epub", EPUB), ("b.pdf", PDF)], "zip_multiple_books"),
+        ([("metadata.opf", b"metadata")], "zip_no_supported_book"),
+        ([("../guide.pdf", PDF)], "invalid_zip"),
+        ([("%2e%2e/guide.pdf", PDF)], "invalid_zip"),
+        ([("subdir/archive.zip", b"nested")], "invalid_zip"),
+        ([("subdir/Guide.pdf", PDF), ("subdir/guide.PDF", PDF)], "invalid_zip"),
+        ([("a/b/c/d/guide.pdf", PDF)], "decompression_limit_exceeded"),
+        ([("guide.pdf", b"0" * 500_000)], "decompression_limit_exceeded"),
+        ([(f"{i}.txt", b"a") for i in range(65)], "decompression_limit_exceeded"),
+    ],
+)
+def test_zip_rejects_entire_unsafe_or_ambiguous_intake(setup, members, error):
+    lib, _, _, app = setup
+    wrapper = archive_with(*members)
+    with app() as client:
+        upload = call(
+            client,
+            "a",
+            "library_upload_begin",
+            filename="batch.zip",
+            size=len(wrapper),
+            sha256=digest(wrapper),
+            idempotency_key="bad-wrapper",
+            delivery="none",
+            library_id=1,
+        )["result"]
+        result = check_patch(client, "a", upload["transfer_path"], 0, wrapper)
+        assert (result["state"], result["error"], result["error_phase"]) == (
+            "failed",
+            error,
+            "admission",
+        )
+        assert result["diagnostic"]["component"] == "books_hub_admission"
+    assert not list(lib.transfers.folder.iterdir())
+    assert not (lib.ledger.root / "staging").exists()
+    assert lib.clients[1].uploads == 0
 
 
 def test_expired_reference_can_rotate_file_id_with_same_verified_digest(setup):

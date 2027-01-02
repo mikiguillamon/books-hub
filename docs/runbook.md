@@ -98,3 +98,7 @@ Iniciar los digests anteriores de CWA y Shelfmark con `--network=none --pull=nev
 ### Revertir la política de orígenes
 
 Si solo necesitas restringir la salida, configura `MCP_ATTACHMENT_POLICY=allowlist` con la lista previa o `MCP_ATTACHMENT_POLICY=disabled` y vuelve a desplegar. Los perfiles, los trabajos, las entregas y la biblioteca se conservan. El cambio no altera las transferencias binarias. Para volver a la revisión anterior sigue el procedimiento de arriba. Conserva `MCP_ATTACHMENT_HOSTS` y los montajes existentes. La tabla aditiva `bridge_settings` guarda el valor predeterminado del ledger y el código anterior la ignora. Tras volver a la versión nueva, renueva las referencias pendientes y consulta cualquier entrega incierta antes de actuar.
+
+### Revertir la ampliación del límite de importación
+
+Pausa nuevas reservas y deja terminar las admisiones y efectos ya iniciados. Devuelve `MAX_BYTES` a su valor anterior **antes** de volver a la imagen anterior, que admite como máximo 50.000.000 bytes. Cancela o deja caducar las reservas grandes que sigan pendientes. El ledger conserva el esquema anterior y los libros de CWA. El código previo puede seguir consultando fichas, aunque sus descargas vuelven a aplicar el límite anterior. Verifica salud, lectura y contratos MCP y actualiza la conexión en el gateway.
