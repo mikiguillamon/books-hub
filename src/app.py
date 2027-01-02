@@ -30,12 +30,14 @@ from starlette.routing import Route
 from .library.browser_upload import UPLOAD, UPLOADS, BrowserUpload
 from .library.catalog_session import CatalogSession
 from .library.cwa import CWA, CWAError
+from .library.kindle_inventory import deletion_status, inventory, record
 from .library.ledger import Ledger, Problem, job, now, require, uid
 from .library.mail import Mailer
 from .library.service import Library
 from .library.transfers import CHUNK_LIMIT
 from .library.worker import Worker
 from .mcp.auth import READ, Credential, legacy_grant
+from .mcp.catalog import KindleObservation, MetadataBatch, MetadataPreview
 from .mcp.tools import application
 from .providers import Catalog, ProviderError
 from .providers import panel as discovery
@@ -58,8 +60,9 @@ class Identity(BaseModel):
 
 
 class Guard:
-    def __init__(self, app, mcp_keys, limit):
+    def __init__(self, app, mcp_keys, limit, owner_mode=False):
         self.app, self.mcp_keys, self.limit = app, mcp_keys, limit
+        self.owner_mode = owner_mode
         self.windows = defaultdict(deque)
 
     async def __call__(self, scope, receive, send):
@@ -88,7 +91,7 @@ class Guard:
                 return await deny(401)
             # The two relays set their own markers and discard caller-supplied values.
             public_https = headers.getlist("x-library-public-mcp") == ["1"]
-            if public_https and not identity.public_https:
+            if public_https and not identity.public_https and not self.owner_mode:
                 return await deny(403)
             if (
                 not public_https
@@ -161,6 +164,11 @@ class Panel:
                     (owner, (page - 1) * 50),
                 )
             ]
+            for entry in jobs:
+                if outcome := entry["data"].get("kindle_deletion"):
+                    entry["data"]["kindle_deletion"] = deletion_status(
+                        db, owner, outcome, entry["data"]["book_id"]
+                    )
         try:
             libraries = self.lib.clients[owner].libraries()
             shelves = self.lib.clients[owner].shelves()
@@ -176,6 +184,10 @@ class Panel:
             shelves=shelves,
             offline=offline,
             delivery=self.lib.mailer.enabled,
+            owner_mode=self.lib.owner_library_id is not None,
+            kindle_inventory=inventory(self.lib, owner)
+            if self.lib.owner_library_id is not None
+            else {},
             **(
                 discovery.context(self.lib, owner, admin)
                 if owner in self.lib.catalogs
@@ -229,6 +241,69 @@ class Panel:
                         "book_id": item["data"].get("book_id"),
                     }
             return results
+        if action == "propose_delete":
+            require(self.lib.owner_library_id is not None)
+            book_id = int(form["book_id"])
+            require(0 < book_id < 2**31, "invalid_id")
+            return self.lib.propose(owner, form["key"], "delete", {"book_id": book_id})
+        if action == "kindle_observe":
+            params = KindleObservation(
+                idempotency_key=form["key"],
+                remote_id=form["remote_id"],
+                remote_type=form["remote_type"],
+                presence=form["presence"],
+                title=form.get("title") or None,
+                book_id=int(form["book_id"]) if form.get("book_id") else None,
+                confirmed=form.get("confirmed") == "yes",
+            ).model_dump(exclude_none=True)
+            key = params.pop("idempotency_key")
+            return record(self.lib, owner, key, params)
+        if action in ("metadata_preview", "metadata_apply"):
+            require(self.lib.owner_library_id is not None)
+            ids = [int(value) for value in form["book_ids"].split(",")]
+            ids = list(dict.fromkeys(ids))
+            select = MetadataPreview(book_ids=ids, read_epub=form.get("read_epub") == "yes")
+            if action == "metadata_preview":
+                client = self.lib.clients[owner]
+                return {
+                    "metadata_preview": [
+                        self.lib.metadata_preview(
+                            owner, client.get_book(ident), read_epub=select.read_epub
+                        )
+                        for ident in select.book_ids
+                    ]
+                }
+            edits = []
+            for ident in select.book_ids:
+                if form.get(f"select_{ident}") != "yes":
+                    continue
+                fields = {
+                    field: form[f"{field}_{ident}"].strip()
+                    for field in ("title", "series", "series_index")
+                    if form.get(f"{field}_{ident}")
+                }
+                if "series_index" in fields:
+                    fields["series_index"] = float(fields["series_index"])
+                edits.append(
+                    {
+                        "book_id": ident,
+                        "expected_version": form[f"version_{ident}"],
+                        "changes": fields,
+                    }
+                )
+            batch = MetadataBatch.model_validate({"idempotency_key": form["key"], "items": edits})
+            results = []
+            for item in batch.items:
+                try:
+                    result = self.lib.metadata_update(
+                        owner,
+                        f"{batch.idempotency_key}/{item.book_id}",
+                        item.model_dump(exclude_none=True),
+                    )
+                except (Problem, CWAError) as exc:
+                    result = {"error": exc.code}
+                results.append({"book_id": item.book_id, **result})
+            return {"metadata_results": results}
         if action in ("device", "account", "toggle_device", "rule", "toggle_rule"):
             self.lib.configure(owner, action, form)
         elif action == "upload":
@@ -240,6 +315,11 @@ class Panel:
         elif action in ("test", "send", "resend"):
             reason = form.get("reason", "").strip() if action == "resend" else ""
             require(action != "resend" or 4 <= len(reason) <= 200, "reason_required")
+            if action == "resend" and self.lib.owner_library_id is not None:
+                # Only resend an identical EPUB from a known previous job.
+                with self.lib.ledger.tx() as db:
+                    previous = job(db, owner, form["delivery_id"])
+                return self.lib.resend(owner, form["key"], previous, reason)
             self.lib.send(
                 owner,
                 form["key"],
@@ -253,7 +333,13 @@ class Panel:
                 owner, form["id"], "confirm", form["reason"], auto_library=int(form["library_id"])
             )
         else:
-            self.lib.decide(owner, form["id"], action, form.get("reason", ""))
+            self.lib.decide(
+                owner,
+                form["id"],
+                action,
+                form.get("reason", ""),
+                confirm_kindle=form.get("confirm_kindle") == "yes",
+            )
 
     async def handle(self, request):
         # A marked catalog request can never fall back to private panel login.
@@ -387,7 +473,7 @@ class Panel:
                         redirect.headers["location"] = "/control#providers"
                     elif form["action"] in discovery.READER:
                         redirect.headers["location"] = "/control#wishes"
-                    elif form["action"] == "search":
+                    elif form["action"] in ("search", "metadata_preview", "metadata_apply"):
                         search = result
                     elif form["action"] in (
                         "account",
@@ -396,6 +482,7 @@ class Panel:
                         "rule",
                         "toggle_rule",
                         "confirm_all",
+                        "kindle_observe",
                     ):
                         redirect.headers["location"] = "/control?kindle=1#kindle"
                     else:
@@ -450,6 +537,7 @@ def uid_safe(value):
 
 
 def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cwa_session"):
+    require(not lib.owner_library_id or len(users) == 1, "single_owner_required")
     names = {}
     keys = {}
     mcp_keys = {}
@@ -490,6 +578,14 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
                 ).fetchone(),
                 "identity_changed",
             )
+            if lib.owner_library_id is not None:
+                require(
+                    db.execute("SELECT COUNT(*) FROM accounts WHERE owner=?", (ident,)).fetchone()[
+                        0
+                    ]
+                    <= 1,
+                    "kindle_multiple_accounts",
+                )
     catalog = CatalogSession(books_origin, cwa_cookie, names) if books_origin else None
     panel = Panel(lib, keys, names, catalog)
     browser_upload = BrowserUpload(lib, catalog, panel.forms)
@@ -616,6 +712,7 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
             status = (
                 403
                 if exc.code in ("denied", "cwa_forbidden", "cwa_auth")
+                or exc.code == "cwa_role_download_required"
                 else (404 if exc.code in ("not_found", "cwa_not_found") else 502)
             )
             return JSONResponse({"error": exc.code}, status, headers=response_headers)
@@ -649,7 +746,7 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
                     lib.ledger.close()
 
     app.router.lifespan_context = lifecycle
-    return Guard(app, mcp_keys, lib.limit)
+    return Guard(app, mcp_keys, lib.limit, owner_mode=lib.owner_library_id is not None)
 
 
 def create_app():
@@ -662,8 +759,17 @@ def create_app():
         raise ValueError("Invalid LIBRARY_USERS") from None
     limit = int(os.getenv("MAX_BYTES", "30000000"))
     require(0 < limit <= 50_000_000, "invalid_limit")
+    owner_library_id = int(os.getenv("BOOKS_OWNER_LIBRARY_ID") or 0) or None
+    require(owner_library_id is None or 0 < owner_library_id < 2**31, "invalid_owner_library")
+    require(owner_library_id is None or len(users) == 1, "single_owner_required")
     clients = {
-        u.cwa_id: CWA("http://cwa:8083", u.name, u.password, expected_user_id=u.cwa_id)
+        u.cwa_id: CWA(
+            "http://cwa:8083",
+            u.name,
+            u.password,
+            expected_user_id=u.cwa_id,
+            library_id=owner_library_id,
+        )
         for u in users
     }
     selected_source = os.getenv("DISCOVERY_PROVIDER", "").strip()
@@ -695,6 +801,7 @@ def create_app():
         Mailer(),
         os.environ["PANEL_URL"],
         limit,
+        owner_library_id=owner_library_id,
         provider_key=os.getenv("PROVIDER_KEY", ""),
         contact=os.getenv("PROVIDER_CONTACT", ""),
         attachment_hosts=(

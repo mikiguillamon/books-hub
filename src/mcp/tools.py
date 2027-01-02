@@ -13,6 +13,7 @@ from src.library.attachment_http import REFERENCE_TOOLS, ReferenceTrace
 from src.library.cwa import CWAError
 from src.library.edition import prepare_edition
 from src.library.ingest import InvalidBook, digest, validate
+from src.library.kindle_inventory import inventory, record
 from src.library.ledger import Problem, event, job, mcp_actor, require, reserve, transition, uid
 from src.library.service import public
 from src.library.transfers import CHUNK_LIMIT, TTL, filename
@@ -23,6 +24,12 @@ from .catalog import LEGACY_TOOLS, PERMISSIONS, TOOLS, Write
 
 
 def allowed(lib, grant, name):
+    if name == "kindle_sync_status" and lib.owner_library_id is None:
+        return False
+    if name in {"kindle_list_inventory", "kindle_record_observation"} and (
+        lib.owner_library_id is None or grant.libraries is not None or grant.devices is not None
+    ):
+        return False
     if grant.legacy:
         if name not in LEGACY_TOOLS and name != "library_import_file":
             return False
@@ -68,6 +75,7 @@ def scoped_job(lib, grant, ident, *, effect=False):
             "send": "kindle:read",
             "rule": "kindle:read",
             "provider_change": "admin:manage",
+            "kindle_observation": "kindle:read",
         }.get(j["kind"], "library:read")
         require(
             permission in grant.permissions
@@ -191,7 +199,7 @@ def execute(lib, identity, name, args, correlation_id=None):
         p = model.model_validate(args).model_dump(exclude_none=True)
         if trace:
             trace.phase = "authorization"
-        result = dispatch(lib, grant, name, p, trace)
+        result = dispatch(lib, grant, name, p, trace, correlation_id=correlation_id)
         if trace and name != "library_import_batch":
             trace.record(job_id=result["job_id"])
         return result
@@ -205,7 +213,7 @@ def execute(lib, identity, name, args, correlation_id=None):
         mcp_actor.reset(actor)
 
 
-def dispatch(lib, grant, name, p, trace=None):
+def dispatch(lib, grant, name, p, trace=None, *, correlation_id=None):
     owner = grant.owner
     client = lib.clients[owner]
     key = p.pop("idempotency_key", None)
@@ -215,7 +223,11 @@ def dispatch(lib, grant, name, p, trace=None):
         grant.library(p["library_id"])
     if p.get("device_id"):
         grant.device(p["device_id"])
-    if p.get("book_id"):
+    if (
+        p.get("book_id")
+        and name != "kindle_record_observation"
+        and not (name == "library_delete_book" and grant.libraries is None)
+    ):
         book = client.get_book(p["book_id"])
         grant.book(
             book,
@@ -247,7 +259,10 @@ def dispatch(lib, grant, name, p, trace=None):
             return client.search(**p)
         case "library_get_stats":
             result = client.search("", per_page=1, **p)
-            return {"book_count": result["total"], "library_id": p.get("library_id")}
+            return {
+                "book_count": result["total"],
+                "library_id": p.get("library_id", lib.owner_library_id),
+            }
         case "library_get_book":
             return book
         case "library_list_formats":
@@ -293,6 +308,37 @@ def dispatch(lib, grant, name, p, trace=None):
                 require(selected, "not_found")
                 return selected
             return {"devices": devices}
+        case "kindle_sync_status":
+            return {
+                "marketplace": "amazon.es",
+                "smtp": "enabled" if lib.mailer.enabled else "disabled",
+                "cloud_session": "not_connected",
+                "capabilities": {
+                    name: "manual_action"
+                    for name in (
+                        "list_purchases",
+                        "list_documents",
+                        "list_devices",
+                        "list_collections",
+                        "create_collection",
+                        "rename_collection",
+                        "read_memberships",
+                        "update_memberships",
+                        "delete_personal_document",
+                    )
+                }
+                | {
+                    "rename_personal_document_in_place": "unverified",
+                    "permanently_delete_purchase": "separate_confirmation_required",
+                    "read_progress_annotations": "unverified",
+                },
+            }
+        case "kindle_list_inventory":
+            return inventory(lib, owner, **p)
+        case "kindle_record_observation":
+            if p.get("book_id") is not None:
+                require("library:edit" in grant.permissions)
+            return record(lib, owner, key, p)
         case "library_list_delivery_rules":
             with lib.ledger.tx() as db:
                 return {
@@ -362,7 +408,11 @@ def dispatch(lib, grant, name, p, trace=None):
                             "retry_not_safe",
                         )
                     action["data"]["job_result"] = lib.decide(
-                        owner, p["job_id"], p["action"], p.get("reason", "")
+                        owner,
+                        p["job_id"],
+                        p["action"],
+                        p.get("reason", ""),
+                        confirm_kindle=p.get("confirm_kindle", False),
                     )
                     transition(db, action, "ready")
             return action["data"]["job_result"]
@@ -452,11 +502,51 @@ def dispatch(lib, grant, name, p, trace=None):
             return lib.propose(owner, key, "shelf", dict(p, action="delete"))
         case "library_update_metadata":
             require(p["changes"], "invalid_input")
-            return lib.propose(owner, key, "metadata", p, approval=bool(grant.legacy))
+            return lib.metadata_update(
+                owner, key, p, approval=bool(grant.legacy), correlation_id=correlation_id
+            )
+        case "library_preview_metadata":
+            require(not p["read_epub"] or "library:download" in grant.permissions)
+
+            def preview(book_id):
+                current = client.get_book(book_id)
+                grant.book(current, edit=True)
+                if grant.libraries is not None:
+                    current.pop("shelf_ids", None)
+                return lib.metadata_preview(owner, current, read_epub=p["read_epub"])
+
+            return {
+                "items": [
+                    {"book_id": ident, **attempt(lambda: preview(ident))}
+                    for ident in dict.fromkeys(p["book_ids"])
+                ]
+            }
+        case "library_update_metadata_batch":
+            require(
+                len({item["book_id"] for item in p["items"]}) == len(p["items"]), "duplicate_book"
+            )
+
+            def update(item):
+                ident = item["book_id"]
+                grant.book(client.get_book(ident), edit=True)
+                require(item["changes"], "invalid_input")
+                return lib.metadata_update(
+                    owner, f"{key}/{ident}", item, correlation_id=correlation_id
+                )
+
+            return {
+                "items": [
+                    {"book_id": item["book_id"], **attempt(lambda: update(item))}
+                    for item in p["items"]
+                ]
+            }
         case "library_delete_book":
-            return lib.propose(owner, key, "delete", p)
+            return lib.propose(owner, key, "delete", p, correlation_id=correlation_id)
         case "library_admin_health":
-            return dict(ledger="ok", jobs=lib.ledger.metrics())
+            result = dict(ledger="ok", jobs=lib.ledger.metrics())
+            if lib.owner_library_id is not None:
+                result["owner_preflight"] = client.owner_preflight()
+            return result
 
 
 def application(lib, hosts, routes):
@@ -487,6 +577,7 @@ def application(lib, hosts, routes):
                                 "library_delete_book",
                                 "library_remove_format",
                                 "library_delete_shelf",
+                                "library_manage_job",
                             },
                             openWorldHint=name
                             in (

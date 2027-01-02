@@ -115,11 +115,14 @@ JOB_PERMISSION = {
     "rule": "kindle:manage",
     "cover": "library:edit",
     "provider_change": "providers:manage",
+    "kindle_observation": "kindle:manage",
 }
 
 
 def check_job(lib, grant, j, *, effect=False):
     data = j["data"]
+    if j["kind"] == "kindle_observation":
+        require(grant.libraries is None and grant.devices is None, "not_found")
     if effect:
         require(JOB_PERMISSION.get(j["kind"]) in grant.permissions)
         if j["kind"] == "request" or "result_id" in data:
@@ -132,6 +135,9 @@ def check_job(lib, grant, j, *, effect=False):
     if data.get("device_id"):
         grant.device(data["device_id"])
     if data.get("book_id") and grant.libraries is not None:
+        if j["kind"] == "delete" and j["state"] == "ready" and data.get("library_ids"):
+            grant.book({"library_ids": data["library_ids"]}, edit=True)
+            return
         grant.book(
             lib.clients[grant.owner].get_book(data["book_id"]),
             edit=j["kind"] in ("delete", "metadata", "convert", "remove_format", "cover")

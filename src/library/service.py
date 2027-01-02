@@ -10,7 +10,9 @@ from src.providers.manager import Manager
 from .edition import prepare_edition
 from .ingest import InvalidBook, digest, store, validate
 from .kindle import normalized
-from .ledger import Problem, event, job, now, require, reserve, transition, uid
+from .kindle_inventory import deletion_preview, deletion_status
+from .ledger import Problem, event, existing_job, job, now, require, reserve, transition, uid
+from .metadata import epub_series, suggest_metadata
 from .transfers import Transfers
 
 
@@ -44,6 +46,9 @@ def public(j):
         "error_phase",
         "shelf_id",
         "rule_id",
+        "kindle_deletion",
+        "normalization",
+        "no_change",
     }
     return dict(
         job_id=j["id"],
@@ -54,6 +59,14 @@ def public(j):
         attempts=j["attempts"],
         **{k: v for k, v in data.items() if k in allowed},
     )
+
+
+KINDLE_DELETE_NOTICE = (
+    "Eliminar un documento de la biblioteca de Amazon afecta a los dispositivos de la cuenta "
+    "y puede hacerte perder el progreso, las notas y los subrayados. La propagación requiere "
+    "identificar la copia exacta. La eliminación permanente de una compra exige una confirmación "
+    "específica por la posible pérdida de acceso."
+)
 
 
 def claim(db, j, category, token):
@@ -81,6 +94,7 @@ class Library:
         url,
         limit=30_000_000,
         *,
+        owner_library_id=None,
         provider_key="",
         contact="",
         transport=None,
@@ -92,6 +106,7 @@ class Library:
         self.shared = {}
         self.ledger, self.clients, self.catalogs = ledger, clients, catalogs
         self.mailer, self.url, self.limit = mailer, url.rstrip("/"), limit
+        self.owner_library_id = owner_library_id
         self.grants = {}
         self.provider_admins = set()
         default = (
@@ -109,7 +124,8 @@ class Library:
             for x in self.clients[owner].libraries()
             if x["kind"] == "own" and x["is_private"]
         }
-        return bool((own | set(self.shared.get(owner, ()))) & set(book["library_ids"]))
+        shared = () if self.owner_library_id is not None else self.shared.get(owner, ())
+        return bool((own | set(shared)) & set(book["library_ids"]))
 
     def catalog(self, owner):
         require(owner in self.catalogs, "provider_disabled")
@@ -178,6 +194,13 @@ class Library:
                 label = form["label"].strip()
                 require(0 < len(label) <= 60 and label.isprintable(), "invalid_label")
                 if action == "account":
+                    if self.owner_library_id is not None:
+                        require(
+                            not db.execute(
+                                "SELECT 1 FROM accounts WHERE owner=?", (owner,)
+                            ).fetchone(),
+                            "kindle_account_exists",
+                        )
                     db.execute("INSERT INTO accounts VALUES(?,?,?)", (ident, owner, label))
                 else:
                     account = form["account"]
@@ -250,6 +273,10 @@ class Library:
             j = job(db, owner, ident)
             if j["state"] in ("awaiting_upload", "approval") and now() - j["created"] >= 900:
                 transition(db, j, "cancelled", "expired")
+            if outcome := j["data"].get("kindle_deletion"):
+                j["data"]["kindle_deletion"] = deletion_status(
+                    db, owner, outcome, j["data"]["book_id"]
+                )
         result = public(j)
         if j["state"] == "awaiting_upload":
             result.update(
@@ -265,6 +292,26 @@ class Library:
                 lib["id"] == library_id and lib["can_upload"]
                 for lib in self.clients[owner].libraries()
             )
+        )
+
+    def metadata_preview(self, owner, book, *, read_epub=False):
+        embedded = None
+        if read_epub and not book.get("series") and "EPUB" in book["formats"]:
+            raw = self.clients[owner].download(book["id"], "EPUB", self.limit)
+            try:
+                embedded = epub_series(validate(raw, "epub", self.limit))
+            except InvalidBook as exc:
+                raise Problem(exc.code) from None
+        return {
+            "book": book,
+            "version": book["last_modified"],
+            **suggest_metadata(book, embedded),
+        }
+
+    def metadata_update(self, owner, key, params, *, approval=False, correlation_id=None):
+        require(params["changes"], "invalid_input")
+        return self.propose(
+            owner, key, "metadata", params, approval=approval, correlation_id=correlation_id
         )
 
     def start_import(
@@ -389,6 +436,8 @@ class Library:
                 return public(j)
             store(self.ledger.root, "originals", data, fmt)
             store(self.ledger.root, "staging", cleaned, fmt)
+            if self.owner_library_id is not None and fmt == "epub":
+                meta["embedded_series"] = epub_series(cleaned)
             meta.update(
                 format=fmt,
                 staged=digest(cleaned),
@@ -475,6 +524,8 @@ class Library:
         )
         require(4 <= len(reason.strip()) <= 200, "reason_required")
         data = previous["data"]
+        if self.owner_library_id is not None:
+            require(data.get("sha256"), "delivery_version_unverified")
         return self.send(
             owner,
             key,
@@ -484,16 +535,54 @@ class Library:
             expected_hash=data.get("sha256"),
         )
 
-    def propose(self, owner, key, kind, params, *, approval=True):
+    def propose(self, owner, key, kind, params, *, approval=True, correlation_id=None):
         require(kind in ("delete", "metadata", "shelf", "convert", "remove_format"))
-        data = dict(params)
+        with self.ledger.tx() as db:
+            if previous := existing_job(db, owner, kind, key, params):
+                return public(previous)
+        data = dict(params, correlation_id=correlation_id or uid())
         if params.get("book_id"):
             book = self.clients[owner].get_book(params["book_id"])
+            if self.owner_library_id is not None:
+                status = self.clients[owner].owner_preflight()
+                require(status["private_library"] and status["non_admin"], "cwa_owner_binding")
+                role = {
+                    "metadata": "edit",
+                    "convert": "edit",
+                    "delete": "delete_books",
+                    "remove_format": "delete_books",
+                }.get(kind)
+                if role:
+                    require(status["roles"][role], f"cwa_role_{role}_required")
+            if "expected_version" in params:
+                require(params["expected_version"] == book["last_modified"], "version_changed")
             if kind in {"metadata", "delete", "convert", "remove_format"} and not approval:
                 self.require_private_book(owner, book)
             data.update(title=book["title"], version=book["last_modified"])
+            if kind == "delete":
+                if self.owner_library_id is not None:
+                    require(book["last_modified"], "cwa_version_required")
+                data["library_ids"] = book["library_ids"]
         with self.ledger.tx() as db:
-            j, _ = reserve(db, owner, kind, key, params, "approval" if approval else "queued", data)
+            if kind == "delete" and self.owner_library_id is not None:
+                require(approval, "approval_required")
+                preview = deletion_preview(db, owner, params["book_id"])
+                data["kindle_deletion"] = {
+                    "marketplace": "amazon.es",
+                    **preview,
+                    "state": "preview" if preview["targets"] else "identity_unverified",
+                    "notice": KINDLE_DELETE_NOTICE,
+                }
+            state = "approval" if approval else "queued"
+            if kind == "metadata" and not approval:
+                current = book | {"publisher": next(iter(book.get("publishers", ())), None)}
+                if all(
+                    field != "description" and value == current.get(field)
+                    for field, value in params["changes"].items()
+                ):
+                    state = "ready"
+                    data["no_change"] = True
+            j, _ = reserve(db, owner, kind, key, params, state, data)
         return public(j)
 
     def require_private_book(self, owner, book):
@@ -504,7 +593,7 @@ class Library:
         }
         require(book["library_ids"] and set(book["library_ids"]) <= private_ids, "private_only")
 
-    def decide(self, owner, ident, action, reason="", *, auto_library=None):
+    def decide(self, owner, ident, action, reason="", *, auto_library=None, confirm_kindle=False):
         if auto_library is not None:
             require(action == "confirm" and self.mailer.enabled, "delivery_disabled")
             require(
@@ -561,6 +650,10 @@ class Library:
                 event(db, owner, ident, "receipt_confirmed")
             elif action == "approve":
                 require(state == "approval" and now() - j["created"] < 900)
+                if j["kind"] == "delete" and self.owner_library_id is not None:
+                    require(data.get("kindle_deletion"), "delete_preview_required")
+                    require(confirm_kindle is True, "kindle_delete_confirmation_required")
+                    data["kindle_deletion"]["confirmed_at"] = now()
                 transition(db, j, "queued")
             elif action == "continue_import":
                 require(
@@ -599,6 +692,8 @@ class Library:
                 transition(db, j, "reconciled")
             elif action == "retry":
                 require(j["kind"] == "send" and state in ("failed", "uncertain"))
+                if self.owner_library_id is not None:
+                    require(state == "failed" and j["error"] == "smtp_transient", "retry_not_safe")
                 require(4 <= len(reason.strip()) <= 200, "reason_required")
                 data.setdefault("reconciliations", []).append(
                     {"at": now(), "reason": reason, "from": state}

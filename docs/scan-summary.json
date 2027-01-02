@@ -3,22 +3,22 @@
   "platform": "linux/arm64",
   "images": {
     "bridge": {
-      "image_id": "sha256:a6621a70d47fa298e883299efb243847b53503088395a769ea3cee8e4a3ad928",
-      "scanned_at": "2027-01-01T23:37:22.349658221Z",
+      "image_id": "sha256:6efe02a397d667f0c9e83e07c840bd603ae8e59ad7e3b88844edb6e66fc8033b",
+      "scanned_at": "2027-01-02T03:33:38.230528881Z",
       "counts": {},
       "high_ids": [],
       "blocking": []
     },
     "edge": {
-      "image_id": "sha256:1ed9bf56bbc131192eeb0eb23fcf1c2521c1cb86232c614ae3ceb0661028fd96",
-      "scanned_at": "2027-01-01T23:37:23.133955775Z",
+      "image_id": "sha256:346127558d531d6ecf8ba609360565069856b79397ec607370e77b622642016e",
+      "scanned_at": "2027-01-02T03:33:39.021663075Z",
       "counts": {},
       "high_ids": [],
       "blocking": []
     },
     "cwa": {
       "image_id": "sha256:e5cdad41e0521e26313f085029dc77c5933da98c300a2df5d214793b4e202688",
-      "scanned_at": "2027-01-01T23:37:27.582060456Z",
+      "scanned_at": "2027-01-02T03:33:43.369348754Z",
       "counts": {
         "LOW": 249,
         "HIGH": 94,
@@ -71,7 +71,7 @@
     },
     "shelfmark": {
       "image_id": "sha256:2d02f72b108904d2ec485fcd7e0b401b677cf8d2f71cbbf5bbf16a081f9054bd",
-      "scanned_at": "2027-01-01T23:37:28.978530302Z",
+      "scanned_at": "2027-01-02T03:33:44.797924273Z",
       "counts": {
         "LOW": 107,
         "HIGH": 52,
@@ -101,14 +101,14 @@
     },
     "mcp-relay": {
       "image_id": "sha256:11cddc15598040e9915e3e0ec75714fa666f7ceeac4002368c92a71fc5b9c403",
-      "scanned_at": "2027-01-01T23:37:29.9341472Z",
+      "scanned_at": "2027-01-02T03:33:45.819777939Z",
       "counts": {},
       "high_ids": [],
       "blocking": []
     },
     "panel-tunnel": {
       "image_id": "sha256:e859653c56049aca515eea5fbc6ca5a2166f9ee90d10d8ecc0add87fc9511221",
-      "scanned_at": "2027-01-01T23:37:32.747932779Z",
+      "scanned_at": "2027-01-02T03:33:48.91369544Z",
       "counts": {
         "HIGH": 1,
         "MEDIUM": 9,
@@ -121,7 +121,7 @@
     },
     "backup": {
       "image_id": "sha256:ffa8e41a97ba83e9873e8b266b2667d76a758a700d3f3433a897b0a1f1c42fad",
-      "scanned_at": "2027-01-01T23:37:35.516218167Z",
+      "scanned_at": "2027-01-02T03:33:51.87948341Z",
       "counts": {},
       "high_ids": [],
       "blocking": []

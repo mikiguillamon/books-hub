@@ -77,6 +77,7 @@ services:
       # Require the root separately. Coolify validates bind sources before interpolation.
       DATA_ROOT: ${DATA_ROOT:?set a dedicated storage directory}
       LIBRARY_USERS: ${LIBRARY_USERS:?configure private credentials}
+      BOOKS_OWNER_LIBRARY_ID: ${BOOKS_OWNER_LIBRARY_ID:-}
       PANEL_URL: ${PANEL_URL:?set private panel URL}
       BOOKS_ORIGIN: ${BOOKS_ORIGIN:-}
       SHELFMARK_API_KEY: ${SHELFMARK_API_KEY:?set Shelfmark secret}

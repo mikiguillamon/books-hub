@@ -9,7 +9,9 @@ from starlette.testclient import TestClient
 
 from src.app import Identity, build
 from src.library.attachment_http import REFERENCE_TOOLS, OriginPolicy
+from src.library.cwa import CWAError
 from src.library.ingest import digest
+from src.library.kindle_inventory import inventory, record
 from src.library.ledger import Ledger, job, now, transition
 from src.library.service import Library
 from src.library.worker import Worker
@@ -206,6 +208,160 @@ def test_public_https_requires_an_explicit_grant(setup):
             client.post("/mcp", headers=headers("i", **{"X-Library-Read-Only": "1"})).status_code
             == 403
         )
+
+
+@pytest.mark.parametrize("channel", ["mcp", "web"])
+def test_owner_delete_requires_informed_approval_and_records_manual_action(tmp_path, channel):
+    class Owner(CWA):
+        def owner_preflight(self):
+            return {"private_library": True, "non_admin": True, "roles": {"delete_books": True}}
+
+        def get_book(self, book_id):
+            if book_id in self.deleted:
+                raise CWAError("cwa_not_found", 404)
+            return super().get_book(book_id)
+
+    owner = Owner(1)
+    lib = Library(
+        Ledger(tmp_path),
+        {1: owner},
+        {},
+        Mock(enabled=False),
+        "http://127.0.0.1:18080",
+        owner_library_id=1,
+    )
+    lib.configure(1, "account", {"label": "Synthetic Amazon.es"})
+    for kind, remote in (
+        ("personal_document", "synthetic-personal-001"),
+        ("purchase", "synthetic-purchase-001"),
+    ):
+        record(
+            lib,
+            1,
+            remote,
+            dict(
+                remote_id=remote,
+                remote_type=kind,
+                presence="present",
+                title="Edición sintética de transferencia",
+                book_id=7,
+                confirmed=True,
+            ),
+        )
+    profile = user(
+        1,
+        panel="p" * 32,
+        read="r" * 32,
+        mcp_credentials=[
+            dict(
+                id="owner",
+                kind="individual",
+                token="a" * 32,
+                permissions=["library:delete"],
+            )
+        ],
+    )
+    try:
+        app = build(lib, [profile], [HOST], run_worker=False)
+        edge = {"X-Library-Public-Mcp": "1", "X-Library-Read-Only": "1"}
+        with TestClient(app, base_url="http://127.0.0.1:18080") as client:
+            if channel == "mcp":
+
+                def invoke(token, name, **args):
+                    return rpc(
+                        client,
+                        token,
+                        "tools/call",
+                        {"name": name, "arguments": args},
+                        Host=HOST,
+                        **edge,
+                    )["structuredContent"]
+
+                proposal = invoke(
+                    "a", "library_delete_book", book_id=7, idempotency_key="delete-0001"
+                )
+                ident = proposal["result"]["job_id"]
+                assert proposal["result"]["correlation_id"] == proposal["correlation_id"]
+                targets = proposal["result"]["kindle_deletion"]["targets"]
+                assert [item["remote_id"] for item in targets] == ["synthetic-personal-001"]
+                args = dict(job_id=ident, action="approve", idempotency_key="approve-0001")
+                assert invoke("r", "library_manage_job", **args)["error"] == "read_only"
+                assert (
+                    invoke("a", "library_manage_job", **args)["error"]
+                    == "kindle_delete_confirmation_required"
+                )
+                assert not tick(lib)
+                assert (
+                    invoke("a", "library_manage_job", **args, confirm_kindle=True)["result"][
+                        "state"
+                    ]
+                    == "queued"
+                )
+            else:
+                origin = {"Origin": "http://127.0.0.1:18080"}
+                auth = client.post(
+                    "/control", headers=origin, data={"action": "login", "key": "p" * 32}
+                )
+                csrf = re.search(r'name="csrf" value="([^"]+)"', auth.text)[1]
+                review = client.post(
+                    "/control",
+                    headers=origin,
+                    data={
+                        "action": "propose_delete",
+                        "book_id": "7",
+                        "key": "delete-0001",
+                        "csrf": csrf,
+                    },
+                )
+                assert "puede hacerte perder el progreso" in review.text
+                approval_form = review.text.split("Eliminar «", 1)[1]
+                assert "synthetic-personal-001" in approval_form
+                assert "synthetic-purchase-001" not in approval_form
+                with lib.ledger.tx() as db:
+                    ident = db.execute("SELECT id FROM jobs WHERE kind='delete'").fetchone()[0]
+                form = {"action": "approve", "id": ident, "csrf": csrf}
+                assert client.post("/control", headers=origin, data=form).status_code == 400
+                assert not tick(lib)
+                accepted = client.post(
+                    "/control", headers=origin, data=form | {"confirm_kindle": "yes"}
+                )
+                assert accepted.status_code == 200
+            assert tick(lib)
+            assert owner.deleted == [7]
+            result = lib.status(1, ident)
+            assert result["state"] == "ready"
+            assert result["kindle_deletion"]["state"] == "manual_action"
+            assert result["kindle_deletion"]["local_deleted_at"]
+            missing = dict(
+                remote_id="synthetic-personal-001",
+                remote_type="personal_document",
+                presence="absent",
+                confirmed=True,
+            )
+            reply = record(lib, 1, "report-absence-001", missing)
+            assert reply == record(lib, 1, "report-absence-001", missing)
+            assert lib.status(1, ident)["kindle_deletion"]["state"] == "owner_observed_absent"
+            items = inventory(lib, 1)["items"]
+            assert {item["remote_type"]: item["presence"] for item in items} == {
+                "personal_document": "absent",
+                "purchase": "present",
+            }
+            if channel == "mcp":
+                assert (
+                    invoke("a", "library_delete_book", book_id=7, idempotency_key="delete-0001")[
+                        "result"
+                    ]["job_id"]
+                    == ident
+                )
+                assert (
+                    invoke("a", "library_manage_job", **args, confirm_kindle=True)["result"][
+                        "job_id"
+                    ]
+                    == ident
+                )
+            assert not tick(lib)
+    finally:
+        lib.ledger.close()
 
 
 def test_native_mcp_discovery_and_verified_delivery(setup):

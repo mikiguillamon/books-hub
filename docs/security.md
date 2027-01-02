@@ -2,6 +2,8 @@
 
 ## Fronteras de confianza
 
+En modo propietario, `BOOKS_OWNER_LIBRARY_ID` limita el puente a la biblioteca propia privada del único perfil activo. Mantén un administrador de CWA separado. El propietario requiere los roles funcionales explícitos de CWA. El proxy reserva el borrado completo para el trabajo confirmado del bridge, incluido el acceso mediante la web. En el origen MCP HTTPS dedicado se aplican los permisos de la credencial tanto al encolar como al ejecutar. El relay de transición sigue limitado a credenciales de lectura. [Activación y verificación](books-hub-kindle.md#activar-el-modo-propietario).
+
 El catálogo se publica por HTTPS en `edge`. La opción de [MCP remoto](mcp.md) usa un nombre HTTPS distinto, limitado a lectura con una clave individual. La entrada de respaldo del panel solo debe estar disponible en una red privada autenticada. El acceso integrado permite a cada lector gestionar sus propios trabajos y aprobaciones. Shelfmark es administrativo. Mantener las credenciales MCP en el gateway personal autorizado. Comprueba los puertos, redes, certificados y ACL en el servidor real. Dentro de Docker hay HTTP en redes locales del proyecto. Si se atraviesa un host o una red compartida, encapsular el salto con TLS verificado. La terminación TLS de Coolify y el origen de Cloudflare deben estar validados antes de abrir tráfico.
 
 - Ninguna clave de servicio en conversaciones, Git, argumentos de compilación ni enlaces. Cargar secretos de ejecución en el panel de Coolify, con acceso solo al operador. Quien pueda inspeccionar el entorno Docker podrá leerlos. No compartir volcados de entorno, comandos expandidos, cookies, logs de solicitudes ni copias completas de los contenedores.
