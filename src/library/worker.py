@@ -253,14 +253,22 @@ class Worker:
             d["browser_title"] = book["title"]
         if d["library_id"] not in book["library_ids"] or not book["title"] or not book["authors"]:
             return self.finish(j, "review", "check_metadata")
-        if "EPUB" not in book["formats"]:
+        catalogue_only = d.get("destinations") == []
+        keep_pdf = catalogue_only and d["format"] == "pdf" and "transfer" in d
+        if keep_pdf and "PDF" not in book["formats"]:
+            return self.finish(j, "review", "check_original_format")
+        if not keep_pdf and "EPUB" not in book["formats"]:
             return self.finish(j, "review", "conversion_required")
         if self.lib.owner_library_id is not None:
             suggestion = suggest_metadata(book, d.get("embedded_series"))
             if suggestion["changes"]:
                 d["normalization"] = suggestion
         d["conversion_seconds"] = max(0, now() - d.get("submitted_at", j["created"]))
-        if "edition" in d or "transfer" in d:
+        if keep_pdf:
+            output_pdf = client.download(book["id"], "PDF", self.lib.limit)
+            if digest(output_pdf) != d["sha256"]:
+                return self.finish(j, "review", "edition_mismatch")
+        elif "edition" in d or "transfer" in d:
             try:
                 original = client.download(book["id"], "EPUB", self.lib.limit)
                 content, output = prepare_edition(original, {}, self.lib.limit)
@@ -287,11 +295,12 @@ class Worker:
                     d["quality"] = output
                 if content != original or mismatch:
                     return self.finish(j, "review", "edition_mismatch")
-                check_attachment(content, book)
+                if not catalogue_only:
+                    check_attachment(content, book)
                 d["output_sha256"] = digest(content)
             except (Problem, InvalidBook) as exc:
                 return self.finish(j, "review", exc.code)
-            if not output["toc"] or not d["quality"]["toc"]:
+            if not catalogue_only and (not output["toc"] or not d["quality"]["toc"]):
                 return self.finish(j, "review", "check_toc")
         if d.get("normalization"):
             d["delivery_error"] = "metadata_review"
