@@ -324,6 +324,60 @@ def test_legacy_epub_is_available_and_editable_after_mcp_import(setup):
         )
 
 
+@pytest.mark.parametrize("delivery, expected", [("none", "ready"), ("rules", "review")])
+def test_catalogue_epub_reaches_ready_without_a_kindle_cover(setup, delivery, expected):
+    lib, source, _, app = setup
+    book = (FIX / "valid.epub").read_bytes()
+    source.side_effect = lambda _: httpx.Response(200, stream=httpx.ByteStream(book))
+    reader = lib.clients[1]
+    reader.download = lambda *args: reader.raw
+    reader.get_book = lambda book_id: dict(
+        Reader.get_book(reader, book_id), title="El viaje de la brújula"
+    )
+    with app() as client:
+        queued = call(client, "a", "library_import_file", **reference(), delivery=delivery)[
+            "result"
+        ]
+        assert tick(lib, "download") and tick(lib, "effects") and tick(lib, "effects")
+        status = call(client, "a", "library_job_status", job_id=queued["job_id"])["result"]
+        assert status["state"] == expected, status
+        assert status["error"] == (None if expected == "ready" else "check_cover")
+        assert status["book_id"] == 5
+        assert "check_cover" in status["quality"]["warnings"]
+        assert not lib.mailer.send.called
+
+
+@pytest.mark.parametrize(
+    ("formats", "download", "expected"),
+    [
+        (["PDF"], PDF, ("ready", None)),
+        (["PDF", "EPUB"], PDF + b"x", ("review", "edition_mismatch")),
+        (["EPUB"], EPUB, ("review", "check_original_format")),
+    ],
+)
+def test_catalogue_pdf_verifies_the_original_format_and_bytes(setup, formats, download, expected):
+    lib, source, _, app = setup
+    reader = lib.clients[1]
+    reader.get_book = lambda book_id: dict(Reader.get_book(reader, book_id), formats=formats)
+    reader.download = Mock(return_value=download)
+    source.side_effect = lambda _: httpx.Response(200, stream=httpx.ByteStream(PDF))
+    with app() as client:
+        queued = call(
+            client,
+            "a",
+            "library_import_file",
+            **reference(file_name="synthetic.pdf"),
+            delivery="none",
+        )["result"]
+        assert tick(lib, "download") and tick(lib, "effects") and tick(lib, "effects")
+        status = call(client, "a", "library_job_status", job_id=queued["job_id"])["result"]
+        assert (status["state"], status["error"]) == expected
+        assert status["book_id"] == 5 and reader.raw == PDF
+        if "PDF" in formats:
+            reader.download.assert_called_once_with(5, "PDF", lib.limit)
+        assert not lib.mailer.send.called
+
+
 @pytest.mark.parametrize(
     ("chapter", "member", "error"),
     [
