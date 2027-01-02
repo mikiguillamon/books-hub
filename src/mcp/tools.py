@@ -329,11 +329,19 @@ def dispatch(lib, grant, name, p, trace=None, *, correlation_id=None):
                 return selected
             return {"devices": devices}
         case "kindle_sync_status":
+            direct = (
+                lib.kindle_direct.status(owner)
+                if grant.devices is None and not grant.legacy
+                else {"state": "not_available"}
+            )
             return {
                 "marketplace": "amazon.es",
                 "smtp": "enabled" if lib.mailer.enabled else "disabled",
                 "send_to_kindle_web": web_delivery(),
-                "cloud_session": "not_connected",
+                "send_to_kindle_direct": direct,
+                "cloud_session": "configured"
+                if direct["state"] == "configured"
+                else "not_connected",
                 "capabilities": {
                     name: "manual_action"
                     for name in (
@@ -494,6 +502,8 @@ def dispatch(lib, grant, name, p, trace=None, *, correlation_id=None):
                 expires=result["created"] + TTL,
             )
         case "library_send_to_kindle":
+            if p.get("delivery_method") == "direct":
+                require(not grant.legacy and grant.devices is None)
             return lib.send(owner, key, **p)
         case "library_resend_to_kindle":
             previous = scoped_job(lib, grant, p["delivery_id"], effect=True)

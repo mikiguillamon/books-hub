@@ -32,7 +32,7 @@ Para Off-Campus, revisa las cinco fichas en su estante existente, corrobora auto
 
 ## Capacidades de Amazon.es
 
-Usa `kindle_sync_status` para consultar la disponibilidad de cada operación desde Books Hub. El cambio usa las dependencias y aplicaciones existentes. El ensayo local no generó costes adicionales.
+Usa `kindle_sync_status` para consultar la disponibilidad de cada operación desde Books Hub.
 
 | Capacidad | Evidencia y alcance |
 |---|---|
@@ -45,11 +45,21 @@ Usa `kindle_sync_status` para consultar la disponibilidad de cada operación des
 
 Documentación oficial de [correo y límites](https://digprjsurvey.amazon.co.uk/csad/help/node/G7NECT4B4ZWHQ8WV), [colecciones y etiquetas](https://digprjsurvey.amazon.co.uk/csad/help/node/T4KX4ALDBNr9flMGqC), [retirada de descargas en móvil](https://digprjsurvey.amazon.co.uk/csad/help/node/GTJVXWTHLYEA8UUE), [sincronización de posición y anotaciones](https://digprjsurvey.amazon.co.uk/csad/help/node/GGFEXXS8Z7DPJSTN), [Data Portability](https://developer.amazon.com/docs/amazon-data-portability/overview), [pedidos digitales](https://developer.amazon.com/docs/amazon-data-portability/available-scopes-category-2.html) y [alcances de dispositivos](https://developer.amazon.com/docs/amazon-data-portability/available-scopes-category-3.html).
 
-Se revisaron las alternativas sin incorporarlas. `stkclient` se orienta al envío HTTP y el plugin de Calibre depende de la interfaz de escritorio. Las herramientas de catálogo de terceros describen interfaces privadas o experimentales. Falta un contrato autorizado que cubra el inventario y los cambios de biblioteca de esta cuenta. La exportación oficial de datos queda como candidata para cotejar el inventario de partida cuando se pueda revisar el esquema de Kindle con datos saneados. [stkclient](https://github.com/maxdjohnson/stkclient), [plugin de Calibre](https://github.com/havsalazar/send-to-kindle-calibre-plugin), [CLI experimental](https://github.com/zaydiscold/amazon-kindle-cli-mcp-api), [acceso y portabilidad de datos](https://digprjsurvey.amazon.co.uk/csad/help/node/GX7NJQ4ZB8MHFRNJ).
+Books Hub incorpora `stkclient` para el envío HTTP desde el trabajador. El plugin usa el mismo cliente en Calibre Desktop. Las herramientas de catálogo de terceros describen interfaces privadas o experimentales. Falta una vía verificada para automatizar el inventario y los cambios de biblioteca de esta cuenta. La exportación oficial de datos queda como candidata para cotejar el inventario de partida. [stkclient](https://github.com/maxdjohnson/stkclient), [plugin de Calibre](https://github.com/havsalazar/send-to-kindle-calibre-plugin), [CLI experimental](https://github.com/zaydiscold/amazon-kindle-cli-mcp-api), [acceso y portabilidad de datos](https://digprjsurvey.amazon.co.uk/csad/help/node/GX7NJQ4ZB8MHFRNJ).
 
 Si el archivo excede el límite de correo, descárgalo desde la ficha de CWA y usa el enlace **Abrir Send to Kindle** del panel. En MCP, `library_download_book` con `kindle_web=true` prepara ese mismo paso. Selecciona **Añadir a mi biblioteca** en Amazon y coteja el documento en **Gestionar contenido y dispositivos** antes de vincularlo a su ficha. Send to Kindle admite EPUB, PDF y otros formatos de documento e imagen. [Formatos y límite web de Amazon](https://digprjsurvey.amazon.co.uk/csad/help/node/G5WYD9SAF7PGXRNA).
 
 En Amazon.es, abre [Gestionar contenido y dispositivos](https://www.amazon.es/mycd) para comprobar las pestañas **Libros**, **Documentos** y **Dispositivos**. En un Kindle compatible sincroniza, abre **Documentos** y usa el menú del documento para añadirlo o retirarlo de una colección. Quitar una descarga libera espacio en ese dispositivo. Para una baja manual desde Books Hub, verifica por separado que la copia personal exacta desaparece de **Documentos** tras el borrado en la nube. La retirada de una colección o de una descarga jamás origina una baja local. No uses compras reales como prueba de borrado.
+
+## Envío directo HTTP
+
+El envío directo usa `stkclient` 0.3.0 como transporte del trabajador de Books Hub. El plugin de Calibre Desktop comparte esa tecnología y puede aportar una sesión existente. Para habilitar la sección **Envío directo a Kindle** en el panel configura `KINDLE_DIRECT_ENABLED=true`, el modo propietario y la clave privada `PROVIDER_KEY`. Hace falta una cuenta local en **Kindle**.
+
+Desde el panel privado, abre **Iniciar sesión en Amazon**. Termina el alta en la pestaña oficial y pega su dirección final únicamente en **Dirección final de Amazon**, dentro del panel. La solicitud dura cinco minutos. También puedes cargar el archivo de sesión que genera el plugin de Calibre en el apartado **Conectar una sesión existente de Calibre**. Books Hub cifra la sesión antes de guardarla. El cliente de alta de `stkclient` usa un número de serie compartido entre instalaciones. Si el registro caduca o se revoca, vuelve a vincular la sesión. Desconectar del panel retira la sesión local.
+
+Una vez vinculada, selecciona **Enviar directamente** para un EPUB o PDF, o usa el [contrato MCP](mcp.md#envío-directo-a-kindle). El trabajador aplica el límite local de 100 MB antes de enviar. Consulta **Actividad** y confirma el archivado en Documentos en Amazon. Un resultado incierto requiere comprobar la biblioteca antes de plantear otro envío.
+
+Para revertir, desactiva `KINDLE_DIRECT_ENABLED`, deja terminar un envío en curso y revisa las entregas inciertas. El ledger conserva el historial y la cuenta usada para deduplicar.
 
 ## Borrados, interrupciones y reversión
 
@@ -67,7 +77,7 @@ Para revertir la activación del propietario, pausa nuevos trabajos, revisa los 
 
 | Candidato revisado | Qué demuestra | Decisión |
 |---|---|---|
-| `stkclient` 0.3.0 y el plugin Send to Kindle para Calibre | El cliente está orientado al envío y el plugin documenta la dependencia de la interfaz privada de Amazon. [Cliente y referencia](https://stkclient.readthedocs.io/en/latest/reference.html), [plugin y sus credenciales](https://github.com/havsalazar/send-to-kindle-calibre-plugin). | Conservar el envío SMTP y el ledger actuales. |
+| `stkclient` 0.3.0 y el plugin Send to Kindle para Calibre | El cliente solicita el envío y archivado mediante la interfaz privada de Amazon. [Cliente y referencia](https://stkclient.readthedocs.io/en/latest/reference.html), [plugin y sus credenciales](https://github.com/havsalazar/send-to-kindle-calibre-plugin). | Usar el cliente fijado en el trabajador y comprobar el archivado en la cuenta vinculada. |
 | CLI y MCP de Kindle de terceros | Proyectos experimentales describen operaciones de catálogo. Cada operación necesita un contrato y autorización verificables antes de introducir credenciales de una cuenta real. [Proyecto y alcance](https://github.com/zaydiscold/amazon-kindle-cli-mcp-api). | Excluir del despliegue. |
 | Amazon Data Portability | API de lectura por consentimiento, sujeta a alta de la aplicación, elegibilidad y alcances. El pedido digital y la actividad de Kindle pueden ayudar a cruzar registros. [Alta y permisos](https://developer.amazon.com/docs/amazon-data-portability/overview.html), [alcances de dispositivos](https://developer.amazon.com/docs/amazon-data-portability/available-scopes-category-3.html). | Revisar primero una exportación oficial saneada y comprobar si identifica de modo estable compras y documentos personales. |
 | KOReader Sync Server | Sincroniza posición entre clientes KOReader bajo AGPLv3. [Servidor y licencia](https://github.com/koreader/koreader-sync-server). | La prueba requerida usa la aplicación Kindle de iOS y la biblioteca de Amazon.es. |

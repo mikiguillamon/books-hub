@@ -141,6 +141,29 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if accounts %}<form method="post">{{hidden('device')}}<label>Cuenta<select name="account">{% for a in accounts %}<option value="{{a.id}}">{{a.label}}</option>{% endfor %}</select></label>
 <label>Nombre del dispositivo<input name="label" maxlength="60" required></label><label>Dirección Kindle<input type="email" placeholder="nombre@kindle.com" name="address" required></label><button>Añadir Kindle</button></form>{% endif %}
 </details>
+{% if owner_mode and kindle_direct.state != 'disabled' %}
+<h3>Envío directo a Kindle</h3>
+{% if kindle_direct.state == 'configured' %}
+<form method="post">{{hidden('kindle_direct_send')}}
+<p>Envía el libro a los destinos de la sesión vinculada y solicita una sola copia en la nube.</p>
+<label>ID del libro en Calibre<input type="number" min="1" max="2147483647" name="book_id" required></label>
+<label>Formato<select name="format"><option value="epub">EPUB</option><option value="pdf">PDF</option></select></label>
+<button>Enviar directamente</button></form>
+<form method="post">{{hidden('kindle_direct_disconnect')}}<button>Desconectar sesión</button></form>
+{% else %}
+<form method="post" target="_blank" rel="noopener">{{hidden('kindle_direct_begin')}}
+<p>Abre Amazon en otra pestaña e inicia sesión en tu cuenta. Vuelve aquí para completar el alta.</p>
+<button>Iniciar sesión en Amazon</button></form>
+<form method="post">{{hidden('kindle_direct_finish')}}
+<label>Dirección final de Amazon<input name="redirect" type="password" autocomplete="off" maxlength="8192" required></label>
+<button>Completar conexión</button></form>
+<details><summary>Conectar una sesión existente de Calibre</summary>
+<form method="post" enctype="multipart/form-data">{{hidden('kindle_direct_connect')}}
+<label>Archivo de sesión de Send to Kindle<input name="file" type="file" accept=".json,application/json" required></label>
+<button>Verificar y conectar sesión</button></form>
+</details>
+{% endif %}
+{% endif %}
 {% if devices and delivery %}<h3>Probar un dispositivo</h3><p>Autoriza primero el remitente en Amazon. Confirma la recepción en Actividad cuando veas el libro en tu Kindle.</p>
 {% for action,label in [('test','Enviar prueba'),('send','Enviar libro'),('resend','Reenviar expresamente')] %}
 {% if action=='resend' and owner_mode %}
@@ -162,7 +185,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 <label>Prioridad<input name="priority" type="number" min="0" max="999" value="100"></label><button>Guardar regla</button></form>
 {% else %}<small>Primero confirma la recepción en un dispositivo.</small>{% endif %}</section>
 </details>
-{% set states = dict(downloading='Descargando la edición',queued='En cola', processing='Procesando', submitting='Importando', receiving='Recibiendo', ready='Completado', failed='No se ha completado', review='Requiere revisión', uncertain='Resultado sin confirmar', cancelled='Cancelado', quarantined='En cuarentena', approval='Pendiente de aprobación', awaiting_upload='Esperando archivo', sending='Enviando', smtp_accepted='Aceptado por el servidor de correo', mutating='Aplicando cambios') %}
+{% set states = dict(downloading='Descargando la edición',queued='En cola', processing='Procesando', submitting='Importando', receiving='Recibiendo', ready='Completado', failed='No se ha completado', review='Requiere revisión', uncertain='Resultado sin confirmar', cancelled='Cancelado', quarantined='En cuarentena', approval='Pendiente de aprobación', awaiting_upload='Esperando archivo', sending='Enviando', smtp_accepted='Aceptado por el servidor de correo', direct_accepted='Aceptado por Amazon, archivado por confirmar', mutating='Aplicando cambios') %}
 <section id="jobs"><div class="row"><h2>Actividad</h2><a href="/control#jobs">Actualizar</a></div>
 {% if owner_mode %}<details><summary>Eliminar un libro</summary>
 <form method="post">{{hidden('propose_delete')}}<label>ID del libro en Calibre<input type="number" name="book_id" min="1" max="2147483647" required></label><button>Revisar el borrado</button></form>

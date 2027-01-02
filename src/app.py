@@ -32,6 +32,7 @@ from .library.catalog_session import CatalogSession
 from .library.cwa import CWA, CWAError
 from .library.intake import CHUNK_LIMIT, DEFAULT_IMPORT_BYTES, MAX_IMPORT_BYTES, IntakeProblem
 from .library.kindle import SEND_TO_KINDLE_WEB
+from .library.kindle_direct import SESSION_LIMIT
 from .library.kindle_inventory import deletion_status, inventory, record
 from .library.ledger import Ledger, Problem, job, now, require, uid
 from .library.mail import Mailer
@@ -186,6 +187,7 @@ class Panel:
             offline=offline,
             delivery=self.lib.mailer.enabled,
             kindle_web_url=SEND_TO_KINDLE_WEB,
+            kindle_direct=self.lib.kindle_direct.status(owner),
             can_revalidate=quarantined_epub,
             owner_mode=self.lib.owner_library_id is not None,
             kindle_inventory=inventory(self.lib, owner)
@@ -261,6 +263,27 @@ class Panel:
             ).model_dump(exclude_none=True)
             key = params.pop("idempotency_key")
             return record(self.lib, owner, key, params)
+        if action in (
+            "kindle_direct_connect",
+            "kindle_direct_disconnect",
+            "kindle_direct_send",
+            "kindle_direct_begin",
+            "kindle_direct_finish",
+        ):
+            require(self.lib.owner_library_id is not None)
+            if action == "kindle_direct_connect":
+                return self.lib.kindle_direct.connect(owner, filedata)
+            if action == "kindle_direct_disconnect":
+                return self.lib.kindle_direct.disconnect(owner)
+            if action == "kindle_direct_begin":
+                return self.lib.kindle_direct.begin_signin(owner, form["csrf"])
+            if action == "kindle_direct_finish":
+                return self.lib.kindle_direct.finish_signin(owner, form["csrf"], form["redirect"])
+            book_id = int(form["book_id"])
+            require(0 < book_id < 2**31, "invalid_id")
+            return self.lib.send(
+                owner, form["key"], book_id, delivery_method="direct", format=form["format"]
+            )
         if action in ("metadata_preview", "metadata_apply"):
             require(self.lib.owner_library_id is not None)
             ids = [int(value) for value in form["book_ids"].split(",")]
@@ -428,12 +451,18 @@ class Panel:
                         redirect.delete_cookie(self.cookie, secure=self.secure)
                         return redirect
                     filedata = None
-                    if form["action"] == "upload":
-                        filedata = await form["file"].read(self.lib.limit + 1)
-                        require(0 < len(filedata) <= self.lib.limit, "file_size")
+                    file_actions = {
+                        "upload": self.lib.limit,
+                        "kindle_direct_connect": SESSION_LIMIT,
+                    }
+                    if form["action"] in file_actions:
+                        limit = file_actions[form["action"]]
+                        filedata = await form["file"].read(limit + 1)
+                        require(0 < len(filedata) <= limit, "file_size")
                     require(
                         all(
-                            isinstance(value, str) or (key == "file" and form["action"] == "upload")
+                            isinstance(value, str)
+                            or (key == "file" and form["action"] in file_actions)
                             for key, value in form.multi_items()
                         ),
                         "invalid_input",
@@ -446,6 +475,12 @@ class Panel:
                     result = await run_in_threadpool(
                         self.perform, session[0], form, filedata, admin
                     )
+                    if form["action"] == "kindle_direct_begin":
+                        return RedirectResponse(
+                            result,
+                            303,
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+                        )
                     if form["action"] in ("discover", "poll", "stop_search"):
                         if form["action"] == "poll" and not result.get("cancelled"):
                             fragment = self.template.environment.get_template("results.html")
@@ -479,6 +514,9 @@ class Panel:
                     elif form["action"] in ("search", "metadata_preview", "metadata_apply"):
                         search = result
                     elif form["action"] in (
+                        "kindle_direct_connect",
+                        "kindle_direct_disconnect",
+                        "kindle_direct_finish",
                         "account",
                         "device",
                         "toggle_device",
@@ -831,6 +869,7 @@ def create_app():
             else tuple(host.strip() for host in attachment_hosts.split(",") if host.strip())
         ),
         attachment_policy=os.getenv("MCP_ATTACHMENT_POLICY") or None,
+        kindle_direct_enabled=os.getenv("KINDLE_DIRECT_ENABLED") == "true",
     )
     lib.manager.registry.only = selected_source or None
     lib.manager.registry.gutenberg_epub = os.getenv("GUTENBERG_EPUB") == "true"

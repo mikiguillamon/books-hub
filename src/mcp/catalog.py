@@ -112,7 +112,9 @@ class Cover(Write, Book):
 
 
 class Delivery(Write, Book):
-    device_id: Token
+    device_id: Token | None = None
+    delivery_method: Literal["smtp", "direct"] = "smtp"
+    format: Literal["epub", "pdf"] = "epub"
 
 
 class BatchDelivery(Write):
@@ -269,7 +271,11 @@ TOOLS = {
         "Los resultados de Shelfmark se solicitan para revisión.",
     ),
     "library_import": (Import, "Crear enlace privado de un solo uso, válido durante 15 minutos."),
-    "library_send_to_kindle": (Delivery, "Encolar una entrega a un destino propio ya verificado."),
+    "library_send_to_kindle": (
+        Delivery,
+        "Encola el envío a Kindle. Por correo requiere device_id. Con delivery_method='direct' "
+        "usa la cuenta vinculada por el propietario y archiva una sola copia en Amazon.",
+    ),
     "library_manage_shelves": (
         Shelf,
         "Crea, renombra u organiza estantes privados.",

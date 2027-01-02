@@ -12,6 +12,7 @@ from .edition import prepare_edition, reading_fingerprint
 from .ingest import InvalidBook, digest, read_quarantined, store, validate
 from .intake import IntakeProblem, mapped
 from .kindle import check_attachment, normalized, payload_id, useful_title
+from .kindle_direct import SEND_LIMIT
 from .kindle_inventory import deletion_preview
 from .ledger import Problem, job, mcp_actor, now, require, transition
 from .mail import attachment_title
@@ -334,7 +335,9 @@ class Worker:
 
     def deliver(self, j):
         owner, d = j["owner"], j["data"]
-        require(self.lib.mailer.enabled, "delivery_disabled")
+        direct = d.get("delivery_method") == "direct"
+        if not direct:
+            require(self.lib.mailer.enabled, "delivery_disabled")
         client = self.lib.clients[owner]
         if d["test"]:
             title = "Verificación Kindle"
@@ -348,49 +351,77 @@ class Worker:
             if not useful_title(book["title"]):
                 return self.finish(j, "review", "check_title")
             title = attachment_title(book["title"], d["book_id"])
-            if "EPUB" not in book["formats"]:
+            fmt = d["format"] if direct else "epub"
+            if fmt.upper() not in book["formats"]:
                 return self.finish(j, "review", "conversion_required")
-            fmt = "epub"
             content = validate(
-                client.download(book["id"], "EPUB", self.lib.limit), fmt, self.lib.limit
+                client.download(book["id"], fmt.upper(), self.lib.limit), fmt, self.lib.limit
             )
-            try:
-                check_attachment(content, book)
-            except Problem as exc:
-                return self.finish(j, "review", exc.code)
+            if fmt == "epub":
+                try:
+                    check_attachment(content, book)
+                except Problem as exc:
+                    return self.finish(j, "review", exc.code)
             checksum = digest(content)
             require(d.get("sha256", checksum) == checksum, "version_changed")
-            payload = payload_id(content)
-            store(self.ledger.root, "versions", content, fmt)
+            payload = payload_id(content) if fmt == "epub" else checksum
+            if direct:
+                require(len(content) <= SEND_LIMIT, "kindle_direct_file_too_large")
+            version_path = store(self.ledger.root, "versions", content, fmt)
         d.update(sha256=checksum, format=fmt)
         with self.ledger.tx() as db:
-            target = device(db, owner, d["device_id"], verified=not d["test"])
-            require(not d["test"] or not target["verified"])
-            if d["rule"]:
+            if direct:
+                account, revision, session = self.lib.kindle_direct.session(owner, db)
+                require(
+                    (account, revision) == (d["account"], d["direct_revision"]),
+                    "kindle_direct_session_changed",
+                )
+            else:
+                target = device(db, owner, d["device_id"], verified=not d["test"])
+                require(not d["test"] or not target["verified"])
+                account = target["account"]
+            if d["rule"] and not direct:
                 rule = db.execute(
                     "SELECT * FROM rules WHERE owner=? AND id=? AND device=? AND active=1",
                     (owner, d["rule"], target["id"]),
                 ).fetchone()
                 require(rule and matches(rule, d["source"], book), "rule_disabled")
             # An account normally needs just one archived copy, even with overlapping rules.
-            token = f"{target['account']}/{checksum}"
+            token = f"{account}/{checksum}"
             if d["reason"] and ("mcp_credential" in d or self.lib.owner_library_id is not None):
                 require(
                     not db.execute(
                         """SELECT 1 FROM jobs WHERE owner=? AND kind='send' AND id!=?
                     AND state='uncertain' AND json_extract(data,'$.account')=?
                     AND json_extract(data,'$.book_id')=?""",
-                        (owner, j["id"], target["account"], d["book_id"]),
+                        (owner, j["id"], account, d["book_id"]),
                     ).fetchone(),
                     "delivery_unresolved",
                 )
             if not d["reason"] and not d["test"]:
                 if not claim(db, j, "delivery", token):
                     return
-                if not claim(db, j, "delivery_payload", f"{target['account']}/{payload}"):
+                if not claim(db, j, "delivery_payload", f"{account}/{payload}"):
                     return
             j["attempts"] += 1
             transition(db, j, "sending")
+        if direct:
+            result = self.lib.kindle_direct.deliver(
+                session, version_path, title, " & ".join(book["authors"]), fmt
+            )
+            state = result.get("state")
+            if state == "direct_accepted":
+                d["direct_receipt"] = result["reference"]
+                return self.finish(j, state)
+            if state in ("no_devices", "unavailable", "too_large"):
+                with self.ledger.tx() as db:
+                    db.execute(
+                        "DELETE FROM claims WHERE job=? AND category IN ('delivery','delivery_payload')",
+                        (j["id"],),
+                    )
+                    transition(db, j, "failed", f"kindle_direct_{state}")
+                return
+            return self.finish(j, "uncertain", "kindle_direct_uncertain")
         status = self.lib.mailer.send(target["address"], d["message_id"], fmt, content, title)
         if status == "smtp_accepted":
             self.finish(j, "smtp_accepted")
