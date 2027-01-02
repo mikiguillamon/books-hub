@@ -4,7 +4,7 @@
 
 El adaptador del trabajador admite envío HTTP de EPUB y PDF con `stkclient` 0.3.0. Las pruebas sintéticas cubren custodia cifrada, vinculación de la cuenta, credenciales acotadas, reanudación, deduplicación, preflight y efectos inciertos. El alta y la lectura en dispositivos requieren una prueba con la cuenta del propietario. [Guía del propietario](books-hub-kindle.md#envío-directo-http).
 
-La regresión del alta comprueba que una dirección de retorno válida llega al proceso que conserva la solicitud de inicio de sesión. También distingue una solicitud caducada, un rechazo del intercambio del código, un rechazo al registrar el dispositivo y la indisponibilidad de Amazon. Usa valores sintéticos y comprueba la custodia tras una conexión simulada.
+La regresión del alta comprueba que el panel autenticado genera un enlace externo sin redirigir el formulario, y que una dirección de retorno válida llega al proceso que conserva la solicitud de inicio de sesión. Distingue la caducidad, los rechazos HTTP, las respuestas incompletas de intercambio y registro y un fallo del proceso local. Usa valores sintéticos y comprueba la custodia tras una conexión simulada.
 
 ## Importación MCP de archivos grandes y ZIP de un libro
 

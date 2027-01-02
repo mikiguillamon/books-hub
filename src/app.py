@@ -475,12 +475,6 @@ class Panel:
                     result = await run_in_threadpool(
                         self.perform, session[0], form, filedata, admin
                     )
-                    if form["action"] == "kindle_direct_begin":
-                        return RedirectResponse(
-                            result,
-                            303,
-                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
-                        )
                     if form["action"] in ("discover", "poll", "stop_search"):
                         if form["action"] == "poll" and not result.get("cancelled"):
                             fragment = self.template.environment.get_template("results.html")
@@ -505,7 +499,9 @@ class Panel:
                             result,
                             headers={"Cache-Control": "no-store"},
                         )
-                    if form["action"] == "provider_test":
+                    if form["action"] == "kindle_direct_begin":
+                        search = {"kindle_signin_url": result}
+                    elif form["action"] == "provider_test":
                         search = result
                     elif form["action"] in discovery.ADMIN:
                         redirect.headers["location"] = "/control#providers"
@@ -556,7 +552,10 @@ class Panel:
                 key=uid(),
                 integrated=integrated,
                 batch_upload=request.query_params.get("batch") == "1",
-                show_kindle=request.query_params.get("kindle") == "1" or bool(error),
+                show_kindle=(
+                    request.query_params.get("kindle") == "1"
+                    or bool(error or search.get("kindle_signin_url"))
+                ),
                 script_nonce=script_nonce,
                 file_limit=self.lib.limit,
             ),
