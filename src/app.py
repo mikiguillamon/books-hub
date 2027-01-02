@@ -870,6 +870,7 @@ def create_app():
         ),
         attachment_policy=os.getenv("MCP_ATTACHMENT_POLICY") or None,
         kindle_direct_enabled=os.getenv("KINDLE_DIRECT_ENABLED") == "true",
+        kindle_direct_seed=os.getenv("KINDLE_DIRECT_SEED", ""),
     )
     lib.manager.registry.only = selected_source or None
     lib.manager.registry.gutenberg_epub = os.getenv("GUTENBERG_EPUB") == "true"

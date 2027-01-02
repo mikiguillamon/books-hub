@@ -53,7 +53,7 @@ En Amazon.es, abre [Gestionar contenido y dispositivos](https://www.amazon.es/my
 
 ## Envío directo HTTP
 
-El envío directo usa `stkclient` 0.3.0 como transporte del trabajador de Books Hub. El plugin de Calibre Desktop comparte esa tecnología y puede aportar una sesión existente. Para habilitar la sección **Envío directo a Kindle** en el panel configura `KINDLE_DIRECT_ENABLED=true`, el modo propietario y la clave privada `PROVIDER_KEY`. Hace falta una cuenta local en **Kindle**.
+El envío directo usa `stkclient` 0.3.0 como transporte del trabajador de Books Hub. El plugin de Calibre Desktop comparte esa tecnología y puede aportar una sesión existente. Habilita `KINDLE_DIRECT_ENABLED=true` y el modo propietario. En Coolify, Compose solicita el secreto `SERVICE_PASSWORD_64_KINDLEDIRECT` y el bridge deriva de él una clave dedicada. En otras instalaciones puedes usar un secreto alfanumérico aleatorio de 64 caracteres con el mismo nombre o la clave privada `PROVIDER_KEY`. Hace falta una cuenta local en **Kindle**.
 
 Desde el panel privado, abre **Iniciar sesión en Amazon**. Termina el alta en la pestaña oficial y pega su dirección final únicamente en **Dirección final de Amazon**, dentro del panel. La solicitud dura cinco minutos. También puedes cargar el archivo de sesión que genera el plugin de Calibre en el apartado **Conectar una sesión existente de Calibre**. Books Hub cifra la sesión antes de guardarla. El cliente de alta de `stkclient` usa un número de serie compartido entre instalaciones. Si el registro caduca o se revoca, vuelve a vincular la sesión. Desconectar del panel retira la sesión local.
 

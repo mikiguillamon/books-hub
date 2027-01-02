@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import pytest
 from cryptography.fernet import Fernet
 
-from src.library.kindle_direct import _process
+from src.library.kindle_direct import KindleDirect, _process
 from src.library.ledger import Ledger, Problem, job, transition
 from src.library.service import Library
 from src.mcp.auth import Grant, check_job
@@ -162,3 +162,17 @@ def test_signin_binds_browser_and_rejects_non_amazon_redirect(library):
         assert not invoke.called
     finally:
         lib.kindle_direct.disconnect(1)
+
+
+def test_generated_seed_enables_direct_without_a_provider_key(library, monkeypatch):
+    lib, _ = library
+    seed = "SyntheticSeed9AB" * 4
+    assert len(seed) == 64
+    direct = KindleDirect(lib.ledger, enabled=True, seed=seed)
+    monkeypatch.setattr(direct, "_invoke", Mock(return_value={"state": "available"}))
+    direct.connect(1, json.dumps(SESSION).encode())
+    restarted = KindleDirect(lib.ledger, enabled=True, seed=seed)
+    assert restarted.status(1)["state"] == "configured"
+    assert (
+        KindleDirect(lib.ledger, enabled=True, seed="Z" * 64).status(1)["state"] == "needs_session"
+    )
