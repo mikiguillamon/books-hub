@@ -30,11 +30,11 @@ from starlette.routing import Route
 from .library.browser_upload import UPLOAD, UPLOADS, BrowserUpload
 from .library.catalog_session import CatalogSession
 from .library.cwa import CWA, CWAError
+from .library.intake import CHUNK_LIMIT, DEFAULT_IMPORT_BYTES, MAX_IMPORT_BYTES, IntakeProblem
 from .library.kindle_inventory import deletion_status, inventory, record
 from .library.ledger import Ledger, Problem, job, now, require, uid
 from .library.mail import Mailer
 from .library.service import Library
-from .library.transfers import CHUNK_LIMIT
 from .library.worker import Worker
 from .mcp.auth import READ, Credential, legacy_grant
 from .mcp.catalog import KindleObservation, MetadataBatch, MetadataPreview
@@ -657,24 +657,41 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
                 require(
                     request.headers.get("content-type") == "application/octet-stream"
                     and request.headers.get("content-encoding", "identity") == "identity"
-                    and not request.headers.get("transfer-encoding")
-                    and length <= CHUNK_LIMIT
-                    and offset + length <= j["data"]["transfer"]["size"],
-                    "file_size",
+                    and not request.headers.get("transfer-encoding"),
+                    "invalid_input",
                 )
+                if length > CHUNK_LIMIT:
+                    raise IntakeProblem(
+                        "file_too_large", declared_bytes=length, limit_bytes=CHUNK_LIMIT
+                    )
+                require(offset + length <= j["data"]["transfer"]["size"], "upload_offset")
                 async with uploads, asyncio.timeout(30):
                     body = bytearray()
                     async for part in request.stream():
-                        require(len(body) + len(part) <= length, "file_size")
+                        if len(body) + len(part) > length:
+                            raise IntakeProblem(
+                                "file_size_mismatch",
+                                declared_bytes=length,
+                                received_bytes=len(body) + len(part),
+                            )
                         body.extend(part)
-                    require(length == len(body), "file_size")
+                    if length != len(body):
+                        raise IntakeProblem(
+                            "download_truncated",
+                            retryable=True,
+                            declared_bytes=length,
+                            received_bytes=len(body),
+                        )
                     result = await run_in_threadpool(
                         lib.transfers.binary, grant, ident, offset, body
                     )
             return JSONResponse(result, headers=response_headers)
         except Problem as exc:
             status = {"not_found": 404, "denied": 403, "upload_offset": 409}.get(exc.code, 400)
-            return JSONResponse({"error": exc.code}, status, headers=response_headers)
+            details = {"error": exc.code}
+            if isinstance(exc, IntakeProblem):
+                details.update(job_id=ident, phase="upload", diagnostic=exc.diagnostic)
+            return JSONResponse(details, status, headers=response_headers)
         except TimeoutError, OSError, ClientDisconnect:
             return JSONResponse({"error": "upload_interrupted"}, 503, headers=response_headers)
 
@@ -757,8 +774,8 @@ def create_app():
         users = TypeAdapter(list[Identity]).validate_json(os.environ["LIBRARY_USERS"])
     except Exception:
         raise ValueError("Invalid LIBRARY_USERS") from None
-    limit = int(os.getenv("MAX_BYTES", "30000000"))
-    require(0 < limit <= 50_000_000, "invalid_limit")
+    limit = int(os.getenv("MAX_BYTES", str(DEFAULT_IMPORT_BYTES)))
+    require(0 < limit <= MAX_IMPORT_BYTES, "invalid_limit")
     owner_library_id = int(os.getenv("BOOKS_OWNER_LIBRARY_ID") or 0) or None
     require(owner_library_id is None or 0 < owner_library_id < 2**31, "invalid_owner_library")
     require(owner_library_id is None or len(users) == 1, "single_owner_required")

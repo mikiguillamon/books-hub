@@ -9,15 +9,26 @@ import stat
 import struct
 import tempfile
 import zipfile
+from html.entities import name2codepoint
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 from xml.etree.ElementTree import TreeBuilder
+from xml.parsers.expat import XML_PARAM_ENTITY_PARSING_ALWAYS
 
 from defusedxml.ElementTree import DefusedXMLParser
+from defusedxml.minidom import parseString
 
 
 class InvalidBook(Exception):
     code = "invalid_document"
+
+
+class ArchiveLimitExceeded(InvalidBook):
+    pass
+
+
+class ActiveBookContent(InvalidBook):
+    pass
 
 
 def check(ok):
@@ -33,12 +44,13 @@ def store(root: Path, group: str, data: bytes, suffix: str) -> Path:
     folder = root / group
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = folder / (digest(data) + "." + suffix)
-    with tempfile.NamedTemporaryFile(dir=folder, prefix=".receiving-", delete=False) as f:
-        f.write(data)
-        f.flush()
-        os.fchmod(f.fileno(), 0o400)
-        os.fsync(f.fileno())
+    f = tempfile.NamedTemporaryFile(dir=folder, prefix=".receiving-", delete=False)
     try:
+        with f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), 0o400)
+            os.fsync(f.fileno())
         try:
             os.link(f.name, target)
         except FileExistsError:
@@ -61,19 +73,50 @@ def safe_name(name):
     check(all(part not in ("", ".", "..") for part in name.removesuffix("/").split("/")))
 
 
+XHTML11 = ("http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd", "-//W3C//DTD XHTML 1.1//EN")
+NCX2005 = ("http://www.daisy.org/z3986/2005/ncx-2005-1.dtd", "-//NISO//DTD ncx 2005-1//EN")
+XHTML_ENTITIES = "\n".join(
+    f'<!ENTITY {name} "&#{value};">'
+    for name, value in name2codepoint.items()
+    if name not in {"amp", "lt", "gt", "quot", "apos"}
+).encode("ascii")
+XHTML_NAMES = {name.encode("ascii") for name in name2codepoint} | {b"apos"}
+
+
 class _BookParser(DefusedXMLParser):
-    """Allow only the subset-free HTML5 marker on HTML content documents."""
+    """Interpret known EPUB 2 declarations without fetching any resources."""
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.trusted_subset = None
+        self.parser.SetParamEntityParsing(XML_PARAM_ENTITY_PARSING_ALWAYS)
 
     def defused_start_doctype_decl(self, name, sysid, pubid, has_internal_subset):
-        if (
-            self.target.html
-            and name.casefold() == "html"
-            and sysid is None
-            and pubid is None
-            and not has_internal_subset
-        ):
-            return
+        if not has_internal_subset:
+            if self.target.html and name.casefold() == "html":
+                if sysid is None and pubid is None:
+                    return
+                if (sysid, pubid) == XHTML11:
+                    self.trusted_subset = XHTML11
+                    return
+            if (
+                name == "ncx"
+                and (self.target.base or "").casefold().endswith(".ncx")
+                and (sysid, pubid) == NCX2005
+            ):
+                self.trusted_subset = NCX2005
+                return
         super().defused_start_doctype_decl(name, sysid, pubid, has_internal_subset)
+
+    def defused_external_entity_ref_handler(self, context, base, sysid, pubid):
+        if context is not None or (sysid, pubid) != self.trusted_subset:
+            return super().defused_external_entity_ref_handler(context, base, sysid, pubid)
+        # Expat applies this static catalog to text and attributes. Document-supplied
+        # declarations still fail in the parent parser before this callback can run.
+        parser = self.parser.ExternalEntityParserCreate(context)
+        parser.EntityDeclHandler = None
+        parser.Parse(XHTML_ENTITIES if self.trusted_subset == XHTML11 else b"", True)
+        return 1
 
 
 def _local_resource(value, base):
@@ -102,9 +145,10 @@ def _style(text, base):
 class _BookXML:
     """Inspect XML events without retaining chapter text, images or whole documents."""
 
-    def __init__(self, html, tree, base):
+    def __init__(self, html, tree, base, *, repair_manifest=False):
         self.html = html
         self.base = base
+        self.repair_manifest = repair_manifest
         self.root = None
         self.tree = TreeBuilder() if tree else None
         self.depth = self.nodes = 0
@@ -132,6 +176,10 @@ class _BookXML:
             self.root = tag
         check(tag != "{http://www.w3.org/2001/XInclude}include")
         kind = tag.rsplit("}", 1)[-1].casefold()
+        if kind == "script" or any(
+            k.rsplit("}", 1)[-1].casefold().startswith("on") for k in attributes
+        ):
+            raise ActiveBookContent()
         # Inspect decoded, namespace-independent XML events even for UTF-16.
         check(kind not in {"script", "iframe", "frame", "object", "embed", "form", "base"})
         svg = tag.startswith("{http://www.w3.org/2000/svg}")
@@ -141,9 +189,10 @@ class _BookXML:
             check(self.style is None)
             self.style = io.StringIO()
         if kind == "item":
-            check(
-                not {"scripted", "remote-resources"} & set(attributes.get("properties", "").split())
-            )
+            properties = set(attributes.get("properties", "").split())
+            check("remote-resources" not in properties)
+            if "scripted" in properties and not self.repair_manifest:
+                raise ActiveBookContent()
         if kind == "meta":
             check(attributes.get("http-equiv", "").strip().casefold() != "refresh")
         if kind == "relationship":
@@ -177,16 +226,21 @@ class _BookXML:
         return self.tree.close() if self.tree is not None else self.root
 
 
-def _parse_xml(data, *, html=False, tree=False, base=None):
+def _parse_xml(data, *, html=False, tree=False, base=None, repair_manifest=False):
     if tree:
         check(len(data) <= 2_000_000)
     parser = _BookParser(
-        target=_BookXML(html, tree, base),
+        target=_BookXML(html, tree, base, repair_manifest=repair_manifest),
         forbid_dtd=True,
         forbid_entities=True,
         forbid_external=True,
     )
     parser.feed(data)
+    if parser.trusted_subset == XHTML11:
+        # Expat can omit unknown entities inside attributes of non-standalone XML.
+        # Reject them before a reader with HTML entity support can interpret them.
+        raw = data.replace(b"\0", b"") if b"\0" in data else data
+        check(all(ref[1] in XHTML_NAMES for ref in re.finditer(rb"&([A-Za-z][A-Za-z0-9]*);", raw)))
     return parser.close()
 
 
@@ -233,6 +287,130 @@ def _inspect_parts(z, parsed, media):
             _parse_xml(body, html=html, base=path)
 
 
+def _archive_repack(archive, changes, omitted=()):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as new:
+        new.writestr(zipfile.ZipInfo("mimetype"), b"application/epub+zip")
+        for member in archive.infolist():
+            if member.filename != "mimetype" and member.filename not in omitted:
+                data = changes.get(member.filename)
+                new.writestr(
+                    zipfile.ZipInfo(member.filename, member.date_time),
+                    archive.read(member) if data is None else data,
+                    compress_type=member.compress_type,
+                )
+    return out.getvalue()
+
+
+def _local_part(value, base):
+    parsed = urlsplit(value)
+    if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
+        return None
+    return posixpath.normpath(posixpath.join(posixpath.dirname(base), unquote(parsed.path)))
+
+
+def _validate_font_obfuscation(archive, media):
+    descriptor = _parse_xml(archive.read("META-INF/encryption.xml"), tree=True)
+    xmlenc = "{http://www.w3.org/2001/04/xmlenc#}"
+    check(descriptor.tag == "{urn:oasis:names:tc:opendocument:xmlns:container}encryption")
+    paths = set(archive.namelist())
+    seen = set()
+    for data in descriptor:
+        check(data.tag == xmlenc + "EncryptedData" and not data.attrib and len(data) == 2)
+        method, cipher = data
+        check(method.tag == xmlenc + "EncryptionMethod" and not len(method))
+        check(method.attrib == {"Algorithm": "http://www.idpf.org/2008/embedding"})
+        check(cipher.tag == xmlenc + "CipherData" and not cipher.attrib and len(cipher) == 1)
+        reference = cipher[0]
+        check(reference.tag == xmlenc + "CipherReference" and not len(reference))
+        check(set(reference.attrib) == {"URI"})
+        uri = reference.attrib["URI"]
+        safe_name(uri)
+        path = _local_part(uri, "")
+        check(path and path not in seen and path in paths)
+        check(Path(path).suffix.casefold() in {".ttf", ".otf", ".woff", ".woff2"})
+        check(
+            media.get(path)
+            in {
+                "application/vnd.ms-opentype",
+                "application/font-sfnt",
+                "application/font-woff",
+                "font/ttf",
+                "font/otf",
+                "font/woff",
+                "font/woff2",
+                "font/sfnt",
+            }
+        )
+        seen.add(path)
+    check(seen)
+
+
+def _remove_empty_script(archive, script, opf, media):
+    """Repair one empty local callback. The result still goes through full admission."""
+    source = archive.read(script)
+    empty = re.fullmatch(
+        rb"\s*function\s+([A-Za-z_$][A-Za-z0-9_$]{0,63})\s*\(\s*\)\s*\{\s*\}\s*", source
+    )
+    if not empty or "meta-inf/signatures.xml" in {n.casefold() for n in archive.namelist()}:
+        raise ActiveBookContent()
+    call = re.compile(r"\s*" + re.escape(empty[1].decode("ascii")) + r"\s*\(\s*\)\s*;?\s*")
+    changes = {}
+    paths = set(archive.namelist())
+    for path, mime in media.items():
+        if mime != "application/xhtml+xml" or path not in paths:
+            continue
+        data = archive.read(path)
+        if b"<script" not in data.lower() and b"onload" not in data.lower():
+            continue
+        if len(data) > 2_000_000:
+            raise ActiveBookContent()
+        dom = parseString(data, forbid_dtd=True)
+        scripts = dom.getElementsByTagNameNS("http://www.w3.org/1999/xhtml", "script")
+        if len(scripts) != 1:
+            raise ActiveBookContent()
+        node = scripts[0]
+        if (
+            _local_part(node.getAttribute("src"), path) != script
+            or list(node.attributes.keys()) != ["src"]
+            or any(
+                (child.nodeValue or "").strip() or child.nodeType != child.TEXT_NODE
+                for child in node.childNodes
+            )
+        ):
+            raise ActiveBookContent()
+        node.parentNode.removeChild(node)
+        bodies = dom.getElementsByTagNameNS("http://www.w3.org/1999/xhtml", "body")
+        if len(bodies) != 1 or not call.fullmatch(bodies[0].getAttribute("onload")):
+            raise ActiveBookContent()
+        bodies[0].removeAttribute("onload")
+        changes[path] = dom.toxml(encoding="utf-8")
+    if not changes:
+        raise ActiveBookContent()
+    package = parseString(archive.read(opf), forbid_dtd=True)
+    scripts = []
+    for item in package.getElementsByTagNameNS("http://www.idpf.org/2007/opf", "item"):
+        path = _local_part(item.getAttribute("href"), opf)
+        if path == script and item.getAttribute("media-type") in (
+            "application/javascript",
+            "text/javascript",
+        ):
+            scripts.append(item)
+        elif path in changes:
+            properties = item.getAttribute("properties").split()
+            if "scripted" in properties:
+                properties.remove("scripted")
+                if properties:
+                    item.setAttribute("properties", " ".join(properties))
+                else:
+                    item.removeAttribute("properties")
+    if len(scripts) != 1:
+        raise ActiveBookContent()
+    scripts[0].parentNode.removeChild(scripts[0])
+    changes[opf] = package.toxml(encoding="utf-8")
+    return _archive_repack(archive, changes, (script,))
+
+
 def inspect_archive(data, fmt):
     check(data.startswith(b"PK\x03\x04"))
     # Bound central directory allocation before ZipFile builds its entry list.
@@ -245,19 +423,23 @@ def inspect_archive(data, fmt):
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         entries = z.infolist()
         check(len(entries) == total)
-        check(sum(m.file_size for m in entries) <= 120_000_000)
+        if sum(m.file_size for m in entries) > 120_000_000:
+            raise ArchiveLimitExceeded()
         names = set()
+        scripts = []
         for m in entries:
             safe_name(m.orig_filename)
             mode = stat.S_IFMT(m.external_attr >> 16)
             check(mode in (0, stat.S_IFREG, stat.S_IFDIR) and not m.flag_bits & 1)
             check(m.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
-            check(m.file_size <= min(32_000_000, max(m.compress_size, 4096) * 250))
+            if m.file_size > min(32_000_000, max(m.compress_size, 4096) * 250):
+                raise ArchiveLimitExceeded()
             name = unquote(m.filename).casefold().removesuffix("/")
-            check(
-                name not in names
-                and not name.endswith((".exe", ".js", ".mjs", ".zip", ".bin", ".sh", ".dll"))
-            )
+            if name.endswith((".js", ".mjs")):
+                if fmt != "epub" or not name.endswith(".js") or m.file_size > 4096 or scripts:
+                    raise ActiveBookContent()
+                scripts.append(m.filename)
+            check(name not in names and not name.endswith((".exe", ".zip", ".bin", ".sh", ".dll")))
             names.add(name)
             if fmt == "cbz" and not m.is_dir():
                 check(name.endswith((".jpg", ".jpeg", ".png", ".webp")))
@@ -271,10 +453,10 @@ def inspect_archive(data, fmt):
         if fmt != "epub":
             return data
         root = _parse_xml(z.read("META-INF/container.xml"), tree=True).find(".//{*}rootfile")
-        check(root is not None and "meta-inf/encryption.xml" not in names)
+        check(root is not None)
         opf = root.attrib["full-path"]
         safe_name(opf)
-        package = _parse_xml(z.read(opf), tree=True)
+        package = _parse_xml(z.read(opf), tree=True, repair_manifest=bool(scripts))
         check(package.find(".//{*}title") is not None and package.find(".//{*}itemref") is not None)
         items = {}
         media = {}
@@ -288,13 +470,18 @@ def inspect_archive(data, fmt):
             check(path not in media)
             items[ident] = path
             media[path] = item.get("media-type", "")
+        if "meta-inf/encryption.xml" in names:
+            _validate_font_obfuscation(z, media)
+        mime = b"application/epub+zip"
+        if "mimetype" in names:
+            check(z.read("mimetype").strip() == mime)
+        if scripts:
+            return inspect_archive(_remove_empty_script(z, scripts[0], opf, media), fmt)
         _inspect_parts(z, {"META-INF/container.xml", opf}, media)
         paths = set(z.namelist())
         for section in package.findall(".//{*}spine/{*}itemref"):
             check(items[section.attrib["idref"]] in paths)
-        mime = b"application/epub+zip"
         if "mimetype" in names:
-            check(z.read("mimetype").strip() == mime)
             if (
                 entries[0].filename == "mimetype"
                 and not entries[0].compress_type
@@ -302,17 +489,7 @@ def inspect_archive(data, fmt):
             ):
                 return data
         # The original stays untouched. Repackage only this well-defined defect.
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w") as new:
-            new.writestr(zipfile.ZipInfo("mimetype"), mime)
-            for m in entries:
-                if m.filename != "mimetype":
-                    new.writestr(
-                        zipfile.ZipInfo(m.filename, m.date_time),
-                        z.read(m),
-                        compress_type=m.compress_type,
-                    )
-        return out.getvalue()
+        return _archive_repack(z, {})
 
 
 def validate(data: bytes, fmt: str, limit: int) -> bytes:
@@ -336,5 +513,7 @@ def validate(data: bytes, fmt: str, limit: int) -> bytes:
             raise InvalidBook()
         check(len(data) <= limit)
         return data
+    except InvalidBook:
+        raise
     except Exception as exc:
         raise InvalidBook() from exc

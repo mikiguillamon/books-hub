@@ -4,7 +4,9 @@ import json
 import socket
 import sqlite3
 import ssl
+import tempfile
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -27,7 +29,8 @@ def trace(policy="public_https"):
 
 
 def transfer(transport=None, limit=len(PDF)):
-    return Transfers(SimpleNamespace(limit=limit), (), "public_https", transport)
+    library = SimpleNamespace(limit=limit, ledger=SimpleNamespace(root=Path(tempfile.gettempdir())))
+    return Transfers(library, (), "public_https", transport)
 
 
 @pytest.mark.parametrize(
@@ -193,9 +196,16 @@ def test_never_follows_redirects(destination):
         (403, {}, b"", {}, "attachment_refresh_required"),
         (200, {"content-type": "application/epub+zip"}, PDF, {}, "mime_mismatch"),
         (200, {"content-encoding": "gzip"}, PDF, {}, "attachment_encoding"),
-        (200, {}, PDF + b"x", {}, "file_size"),
-        (200, {"content-length": str(len(PDF) + 1)}, PDF, {}, "file_size"),
-        (200, {}, PDF, {"size": len(PDF) - 1}, "file_size"),
+        (206, {}, PDF, {}, "download_failed"),
+        (200, {"content-range": "bytes 0-3/8"}, PDF, {}, "download_failed"),
+        (200, {"content-length": "bad"}, PDF, {}, "download_failed"),
+        (200, {"content-length": "0"}, b"", {}, "download_failed"),
+        (200, {"content-type": "text/html"}, b"<html>Error</html>", {}, "unsupported_mime"),
+        (200, {}, PDF + b"x", {}, "file_too_large"),
+        (200, {"content-length": str(len(PDF) + 1)}, PDF, {}, "file_too_large"),
+        (200, {"content-length": str(len(PDF))}, PDF[:-1], {}, "download_truncated"),
+        (200, {}, PDF, {"size": len(PDF) - 1}, "file_size_mismatch"),
+        (200, {"content-length": str(len(PDF))}, PDF, {"size": len(PDF) - 1}, "file_size_mismatch"),
         (200, {}, PDF, {"sha256": "0" * 64}, "checksum_mismatch"),
     ],
 )
@@ -205,6 +215,30 @@ def test_download_response_failures(status, headers, content, details, error):
     )
     with pytest.raises(Problem, match=error):
         transfer(mock).fetch(URL, dict(name="attachment.pdf", **details), trace())
+
+
+@pytest.mark.parametrize("advertised", [False, True])
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_body_limit_and_temp_cleanup(tmp_path, advertised, delta):
+    payload = (PDF + b"x")[: len(PDF) + delta]
+    headers = (
+        {"Content-Length": str(len(payload))} if advertised else {"Transfer-Encoding": "chunked"}
+    )
+    mock = httpx.MockTransport(
+        lambda req: httpx.Response(200, headers=headers, stream=httpx.ByteStream(payload))
+    )
+    client = transfer(mock)
+    client.ledger.root = tmp_path
+    audit = trace()
+    if delta > 0:
+        with pytest.raises(Problem, match="file_too_large"):
+            client.fetch(URL, {"name": "attachment.pdf"}, audit)
+        assert audit.diagnostic["limit_bytes"] == len(PDF)
+        assert audit.diagnostic["received_bytes"] == (0 if advertised else len(payload))
+        assert URL not in str(audit.diagnostic)
+    else:
+        assert client.fetch(URL, {"name": "attachment.pdf"}, audit) == ("attachment.pdf", payload)
+    assert not list(tmp_path.iterdir())
 
 
 def test_tls_failure_gets_a_distinct_code():

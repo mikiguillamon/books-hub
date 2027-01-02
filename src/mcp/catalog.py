@@ -63,7 +63,7 @@ class Request(Import):
 FileName = Annotated[str, Field(max_length=255)]
 Mime = Annotated[str, Field(max_length=128)]
 Hash = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
-Size = Annotated[int, Field(gt=0, le=50_000_000)]
+Size = Annotated[int, Field(gt=0, description="Exact file size in bytes")]
 
 
 class Attachment(Input):

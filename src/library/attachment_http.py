@@ -68,6 +68,7 @@ class ReferenceTrace:
     dns: str = "not_checked"
     addresses: str = "not_checked"
     redirected: bool = False
+    diagnostic: dict | None = None
 
     def record(self, error=None, job_id=None):
         # Only structured metadata from validated fields goes to the private service log.

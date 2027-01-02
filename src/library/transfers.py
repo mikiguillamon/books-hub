@@ -1,12 +1,13 @@
 """Private intake for MCP attachments and authenticated binary clients."""
 
 import asyncio
+import errno
 import hashlib
-import io
 import json
 import os
 import re
 import ssl
+import tempfile
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -17,11 +18,10 @@ from src.providers.base import FORMATS
 
 from .attachment_http import OriginPolicy, pin
 from .ingest import digest
+from .intake import COVER_LIMIT, IntakeProblem
 from .ledger import Problem, job, now, require, reserve, transition
 
 TTL = 900
-CHUNK_LIMIT = 4 * 1024 * 1024
-COVER_LIMIT = 5 * 1024 * 1024
 MIME = {
     "application/epub+zip": "epub",
     "application/pdf": "pdf",
@@ -46,6 +46,29 @@ def filename(name, mime):
         require(mime in GENERIC or MIME[mime] == suffix, "mime_mismatch")
         return "attachment." + suffix
     return "attachment." + MIME[mime] if mime in MIME else ""
+
+
+def bound_size(size, limit):
+    if size is not None and size > limit:
+        raise IntakeProblem("file_too_large", declared_bytes=size, limit_bytes=limit)
+
+
+def content_length(headers, details):
+    raw = headers.get("content-length")
+    if raw is None:
+        return None
+    if "transfer-encoding" in headers or not raw.isascii() or not raw.isdecimal() or len(raw) > 18:
+        raise IntakeProblem(
+            "download_failed", retryable=True, reason="invalid_content_length", **details
+        )
+    length = details["http_content_length_bytes"] = int(raw)
+    if not length:
+        raise IntakeProblem("download_failed", retryable=True, reason="empty_body", **details)
+    if length > details["limit_bytes"]:
+        raise IntakeProblem("file_too_large", **details)
+    if details["declared_bytes"] not in (None, length):
+        raise IntakeProblem("file_size_mismatch", **details)
+    return length
 
 
 class Transfers:
@@ -85,7 +108,7 @@ class Transfers:
         if trace:
             trace.phase = "file"
         size = transfer.get("size")
-        require(size is None or 0 < size <= self.lib.limit, "file_size")
+        bound_size(size, self.lib.limit)
         if url:
             self.policy.check(url, trace)
         data = {"library_id": library_id, "transfer": transfer, "review_requested": review}
@@ -114,7 +137,7 @@ class Transfers:
         trace.phase = "authorization"
         self.lib.require_private_book(grant.owner, book)
         trace.phase = "file"
-        require(file.get("size", 0) <= min(COVER_LIMIT, self.lib.limit), "file_size")
+        bound_size(file.get("size"), min(COVER_LIMIT, self.lib.limit))
         self.policy.check(url, trace)
         data = dict(
             book_id=book["id"],
@@ -172,6 +195,7 @@ class Transfers:
                 require(len(self.pending) < 16, "transfer_busy")
                 j["data"]["correlation_id"] = trace.correlation_id
                 j["data"].pop("error_phase", None)
+                j["data"].pop("diagnostic", None)
                 self.pending[j["id"]] = (url, replace(trace))
                 transition(db, j, "queued")
         return public(j)
@@ -184,6 +208,8 @@ class Transfers:
         url, host, authority, literal = self.policy.check(value, trace)
         cover = transfer.get("purpose") == "cover"
         limit = min(COVER_LIMIT, self.lib.limit) if cover else self.lib.limit
+        size = transfer.get("size")
+        details = dict(limit_bytes=limit, declared_bytes=size, received_bytes=0)
         try:
             async with asyncio.timeout(55):
                 if self.transport is None:
@@ -204,27 +230,29 @@ class Transfers:
                     ) as response,
                 ):
                     trace.phase = "response"
+                    details["http_status"] = response.status_code
                     trace.redirected = 300 <= response.status_code < 400
                     require(not trace.redirected, "attachment_redirect_denied")
-                    require(response.status_code != 410, "attachment_expired")
-                    require(
-                        response.status_code not in (401, 403, 404), "attachment_refresh_required"
-                    )
-                    require(response.status_code == 200, "attachment_download_failed")
+                    if response.status_code in (401, 403, 404, 410):
+                        code = (
+                            "attachment_expired"
+                            if response.status_code == 410
+                            else "attachment_refresh_required"
+                        )
+                        raise IntakeProblem(code, retryable=True, **details)
+                    if response.status_code != 200 or "content-range" in response.headers:
+                        raise IntakeProblem(
+                            "download_failed",
+                            retryable=True,
+                            reason="unexpected_response",
+                            **details,
+                        )
                     require(
                         response.headers.get("content-encoding", "identity").lower() == "identity",
                         "attachment_encoding",
                     )
                     trace.phase = "file"
-                    length = response.headers.get("content-length")
-                    size = transfer.get("size")
-                    if length is not None:
-                        require(
-                            length.isascii() and length.isdecimal() and len(length) <= 8,
-                            "file_size",
-                        )
-                        length = int(length)
-                        require(0 < length <= limit and size in (None, length), "file_size")
+                    length = content_length(response.headers, details)
                     mime = response.headers.get("content-type", "")
                     if cover:
                         require(
@@ -235,27 +263,8 @@ class Transfers:
                         name = "cover.png"
                     else:
                         name = filename(transfer["name"], mime)
-                    checksum = hashlib.sha256()
-                    with io.BytesIO() as body:
-                        trace.phase = "download"
-                        async for block in response.aiter_raw():
-                            require(
-                                body.tell() + len(block) <= min(limit, size or limit), "file_size"
-                            )
-                            checksum.update(block)
-                            body.write(block)
-                        trace.phase = "file"
-                        require(
-                            body.tell()
-                            and length in (None, body.tell())
-                            and size in (None, body.tell()),
-                            "file_size",
-                        )
-                        require(
-                            transfer.get("sha256") in (None, checksum.hexdigest()),
-                            "checksum_mismatch",
-                        )
-                        data = body.getvalue()
+                    trace.phase = "download"
+                    data = await self.read_body(response, trace, details, length, transfer)
                     if not name:
                         if data.startswith(b"%PDF-"):
                             name = "attachment.pdf"
@@ -263,6 +272,9 @@ class Transfers:
                             name = "attachment.epub"
                     require(name, "unsupported_format")
                     return name, data
+        except IntakeProblem as exc:
+            trace.diagnostic = exc.diagnostic
+            raise
         except TimeoutError, httpx.TimeoutException:
             raise Problem("attachment_timeout") from None
         except httpx.ConnectError as exc:
@@ -274,7 +286,63 @@ class Transfers:
                 cause = cause.__cause__ or cause.__context__
             raise Problem("attachment_connection_failed") from None
         except httpx.HTTPError, OSError:
-            raise Problem("attachment_download_failed") from None
+            incomplete = (
+                trace.phase == "download"
+                and details.get("http_content_length_bytes", 0) > details["received_bytes"]
+            )
+            code = (
+                "download_truncated"
+                if incomplete or details["received_bytes"]
+                else "download_failed"
+            )
+            exc = IntakeProblem(code, retryable=True, **details)
+            trace.diagnostic = exc.diagnostic
+            raise exc from None
+
+    async def read_body(self, response, trace, details, length, transfer):
+        checksum = hashlib.sha256()
+        limit, size = details["limit_bytes"], details["declared_bytes"]
+        try:
+            with tempfile.TemporaryFile(dir=self.ledger.root) as body:
+                async for block in response.aiter_raw():
+                    details["received_bytes"] += len(block)
+                    received = details["received_bytes"]
+                    if received > limit:
+                        raise IntakeProblem("file_too_large", **details)
+                    if size is not None and received > size:
+                        raise IntakeProblem("file_size_mismatch", **details)
+                    if length is not None and received > length:
+                        raise IntakeProblem(
+                            "download_failed",
+                            retryable=True,
+                            reason="invalid_response_size",
+                            **details,
+                        )
+                    checksum.update(block)
+                    body.write(block)
+                trace.phase = "file"
+                received = details["received_bytes"]
+                if length is not None and received < length:
+                    raise IntakeProblem("download_truncated", retryable=True, **details)
+                if size is not None and received != size:
+                    raise IntakeProblem("file_size_mismatch", **details)
+                if not received:
+                    raise IntakeProblem(
+                        "download_failed", retryable=True, reason="empty_body", **details
+                    )
+                if transfer.get("sha256") not in (None, checksum.hexdigest()):
+                    raise IntakeProblem("checksum_mismatch", **details)
+                body.seek(0)
+                return body.read()
+        except OSError as exc:
+            if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise IntakeProblem(
+                    "storage_quota_exceeded",
+                    retryable=True,
+                    component="books_hub_storage",
+                    **details,
+                ) from None
+            raise
 
     def binary_job(self, grant, ident):
         require("library:import" in grant.permissions)
@@ -330,7 +398,8 @@ class Transfers:
                 raise Problem("checksum_mismatch")
             self.lib.require_upload(grant.owner, j["data"]["library_id"])
             result = self.lib.receive(grant.owner, ident, transfer["name"], contents, agent=True)
-            path.unlink(missing_ok=True)
+            if result["state"] != "awaiting_file":
+                path.unlink(missing_ok=True)
             return dict(result, offset=current, size=size)
 
     def expire(self):

@@ -139,7 +139,7 @@ def _toc(archive, paths, items, spine, chapters):
     if not path or path not in archive.namelist():
         return False
     try:
-        index = _parse_xml(archive.read(path), html=bool(nav), tree=True)
+        index = _parse_xml(archive.read(path), html=bool(nav), tree=True, base=path)
         if nav:
             toc = next(
                 (
