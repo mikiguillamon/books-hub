@@ -10,6 +10,7 @@ from src.providers import ProviderError
 from .cwa import CWAError
 from .edition import prepare_edition, reading_fingerprint
 from .ingest import InvalidBook, digest, store, validate
+from .intake import IntakeProblem
 from .kindle import check_attachment, normalized, payload_id, useful_title
 from .kindle_inventory import deletion_preview
 from .ledger import Problem, job, mcp_actor, now, require, transition
@@ -124,7 +125,9 @@ class Worker:
                 if j["kind"] == "cover":
                     self.stage_cover(j, data)
                 else:
-                    error = self.lib.receive(owner, j["id"], filename, data, agent=True)["error"]
+                    result = self.lib.receive(owner, j["id"], filename, data, agent=True)
+                    error = result["error"]
+                    trace.diagnostic = result.get("diagnostic")
                 trace.record(error, j["id"])
             elif folder:
                 self.check_provider(j)
@@ -153,7 +156,11 @@ class Worker:
                 ):
                     expected = isinstance(exc, (CWAError, ProviderError, Problem, InvalidBook))
                     error = exc.code if expected else "internal_error"
+                    if isinstance(exc, IntakeProblem):
+                        current["data"]["diagnostic"] = exc.diagnostic
                     if trace:
+                        if isinstance(exc, IntakeProblem):
+                            trace.diagnostic = exc.diagnostic
                         trace.record(error, j["id"])
                         current["data"]["error_phase"] = trace.phase
                     ambiguous = current["state"] in ("sending", "submitting", "mutating")
@@ -172,6 +179,9 @@ class Worker:
                         "attachment_connection_failed",
                         "attachment_tls_failed",
                         "attachment_download_failed",
+                        "download_failed",
+                        "download_truncated",
+                        "storage_quota_exceeded",
                         "attachment_address_denied",
                         "attachment_timeout",
                     }:

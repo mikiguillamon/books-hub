@@ -1,5 +1,6 @@
 """User-scoped operations shared by the private panel and MCP."""
 
+import errno
 import re
 import secrets
 from email.utils import make_msgid
@@ -8,7 +9,8 @@ from pathlib import Path
 from src.providers.manager import Manager
 
 from .edition import prepare_edition
-from .ingest import InvalidBook, digest, store, validate
+from .ingest import ActiveBookContent, ArchiveLimitExceeded, InvalidBook, digest, store, validate
+from .intake import DEFAULT_IMPORT_BYTES, IntakeProblem
 from .kindle import normalized
 from .kindle_inventory import deletion_preview, deletion_status
 from .ledger import Problem, event, existing_job, job, now, require, reserve, transition, uid
@@ -44,6 +46,7 @@ def public(j):
         "progress",
         "correlation_id",
         "error_phase",
+        "diagnostic",
         "shelf_id",
         "rule_id",
         "kindle_deletion",
@@ -92,7 +95,7 @@ class Library:
         catalogs,
         mailer,
         url,
-        limit=30_000_000,
+        limit=DEFAULT_IMPORT_BYTES,
         *,
         owner_library_id=None,
         provider_key="",
@@ -403,7 +406,13 @@ class Library:
                     and now() - j["created"] < 900,
                     "ticket_invalid",
                 )
-                require(transfer.get("size") in (None, len(data)), "file_size")
+                if transfer.get("size") not in (None, len(data)):
+                    raise IntakeProblem(
+                        "file_size_mismatch",
+                        declared_bytes=transfer["size"],
+                        received_bytes=len(data),
+                        limit_bytes=self.limit,
+                    )
                 require(transfer.get("sha256") in (None, digest(data)), "checksum_mismatch")
             else:
                 require(
@@ -427,12 +436,26 @@ class Library:
                     if "edition" in meta:
                         require(fmt == meta["edition"]["format"], "invalid_document")
                     cleaned = validate(data, fmt, self.limit)
-            except InvalidBook:
+            except InvalidBook as exc:
                 store(self.ledger.root, "quarantine", data, "blocked")
                 with self.ledger.tx() as db:
-                    if meta.get("transfer", {}).get("mode") == "reference":
+                    error = "invalid_document"
+                    if agent:
                         meta["error_phase"] = "admission"
-                    transition(db, j, "quarantined", "invalid_document")
+                        if isinstance(exc, ArchiveLimitExceeded):
+                            error = "decompression_limit_exceeded"
+                        elif isinstance(exc, ActiveBookContent):
+                            error = "active_epub_content"
+                        elif fmt == "epub":
+                            error = "invalid_epub"
+                        if error != "invalid_document":
+                            meta["diagnostic"] = IntakeProblem(
+                                error,
+                                component="books_hub_admission",
+                                received_bytes=len(data),
+                                limit_bytes=self.limit,
+                            ).diagnostic
+                    transition(db, j, "quarantined", error)
                 return public(j)
             store(self.ledger.root, "originals", data, fmt)
             store(self.ledger.root, "staging", cleaned, fmt)
@@ -461,7 +484,19 @@ class Library:
                         "review" if meta.get("review_requested") else "queued",
                         "review_requested" if meta.get("review_requested") else None,
                     )
-        except OSError:
+        except OSError as exc:
+            if agent and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                problem = IntakeProblem(
+                    "storage_quota_exceeded",
+                    retryable=True,
+                    component="books_hub_storage",
+                    received_bytes=len(data),
+                    limit_bytes=self.limit,
+                )
+                meta.update(diagnostic=problem.diagnostic, error_phase="admission")
+                with self.ledger.tx() as db:
+                    transition(db, j, "awaiting_file", problem.code)
+                return public(j)
             with self.ledger.tx() as db:
                 transition(db, j, "failed", "storage_failure")
             raise Problem("storage_failure") from None

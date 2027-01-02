@@ -13,10 +13,11 @@ from src.library.attachment_http import REFERENCE_TOOLS, ReferenceTrace
 from src.library.cwa import CWAError
 from src.library.edition import prepare_edition
 from src.library.ingest import InvalidBook, digest, validate
+from src.library.intake import CHUNK_LIMIT, COVER_LIMIT, IntakeProblem
 from src.library.kindle_inventory import inventory, record
 from src.library.ledger import Problem, event, job, mcp_actor, require, reserve, transition, uid
 from src.library.service import public
-from src.library.transfers import CHUNK_LIMIT, TTL, filename
+from src.library.transfers import TTL, filename
 from src.providers import ProviderError
 
 from .auth import JOB_PERMISSION, Grant, check_job, legacy_grant
@@ -89,6 +90,8 @@ def scoped_job(lib, grant, ident, *, effect=False):
 def attempt(fn):
     try:
         return fn()
+    except IntakeProblem as exc:
+        return {"error": exc.code, "diagnostic": exc.diagnostic}
     except (Problem, CWAError, ProviderError) as exc:
         return {"error": exc.code}
 
@@ -96,7 +99,13 @@ def attempt(fn):
 def import_ref(lib, grant, key, trace, *, file, library_id, sha256=None, size=None, **options):
     trace.phase = "file"
     require(sha256 is None or file.get("sha256") in (None, sha256), "checksum_mismatch")
-    require(size is None or file.get("size") in (None, size), "file_size")
+    if size is not None and file.get("size") not in (None, size):
+        raise IntakeProblem(
+            "file_size_mismatch",
+            declared_bytes=size,
+            attachment_descriptor_bytes=file["size"],
+            limit_bytes=lib.limit,
+        )
     name = filename(file["file_name"], file["mime_type"])
     return lib.transfers.begin(
         grant,
@@ -205,6 +214,8 @@ def execute(lib, identity, name, args, correlation_id=None):
         return result
     except (ValidationError, Problem, CWAError, ProviderError, InvalidBook) as exc:
         if trace:
+            if isinstance(exc, IntakeProblem):
+                trace.diagnostic = exc.diagnostic
             trace.record("invalid_input" if isinstance(exc, ValidationError) else exc.code)
             if not isinstance(exc, ValidationError):
                 exc.phase = trace.phase
@@ -451,6 +462,7 @@ def dispatch(lib, grant, name, p, trace=None, *, correlation_id=None):
                 item = attempt(
                     lambda: import_ref(lib, grant, f"{key}/{i}", item_trace, file=file, **p)
                 )
+                item_trace.diagnostic = item.get("diagnostic")
                 item_trace.record(item.get("error"), item.get("job_id"))
                 if "error" in item:
                     item.update(phase=item_trace.phase, correlation_id=trace.correlation_id)
@@ -468,6 +480,7 @@ def dispatch(lib, grant, name, p, trace=None, *, correlation_id=None):
                 result,
                 transfer_path=f"/transfers/{result['job_id']}",
                 max_chunk_bytes=CHUNK_LIMIT,
+                max_file_bytes=lib.limit,
                 expires=result["created"] + TTL,
             )
         case "library_send_to_kindle":
@@ -549,6 +562,17 @@ def dispatch(lib, grant, name, p, trace=None, *, correlation_id=None):
             return result
 
 
+def input_schema(model, name, limit):
+    schema = model.model_json_schema()
+    limit = min(COVER_LIMIT, limit) if name == "library_update_cover" else limit
+    for fields in (schema, *schema.get("$defs", {}).values()):
+        if size := fields.get("properties", {}).get("size"):
+            for entry in size.get("anyOf", [size]):
+                if entry.get("type") == "integer":
+                    entry["maximum"] = limit
+    return schema
+
+
 def application(lib, hosts, routes):
     async def listing(context, params):
         grant = context.request.scope["library_identity"]
@@ -567,7 +591,7 @@ def application(lib, hosts, routes):
                     types.Tool(
                         name=name,
                         description=description,
-                        inputSchema=model.model_json_schema(),
+                        inputSchema=input_schema(model, name, lib.limit),
                         meta={"openai/fileParams": [field]} if field else None,
                         annotations=types.ToolAnnotations(
                             readOnlyHint=read,
@@ -614,6 +638,8 @@ def application(lib, hosts, routes):
                 payload["phase"] = "input"
         except (Problem, CWAError, ProviderError, InvalidBook) as exc:
             payload["error"] = exc.code
+            if isinstance(exc, IntakeProblem):
+                payload["diagnostic"] = exc.diagnostic
             if phase := getattr(exc, "phase", None):
                 payload["phase"] = phase
         except Exception:

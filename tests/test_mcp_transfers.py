@@ -1,7 +1,9 @@
+import io
 import re
 import struct
 import zlib
 from unittest.mock import Mock
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import httpx
 import pytest
@@ -10,7 +12,7 @@ from starlette.testclient import TestClient
 from src.app import Identity, build
 from src.library.attachment_http import REFERENCE_TOOLS, OriginPolicy
 from src.library.cwa import CWAError
-from src.library.ingest import digest
+from src.library.ingest import ActiveBookContent, InvalidBook, digest, validate
 from src.library.kindle_inventory import inventory, record
 from src.library.ledger import Ledger, job, now, transition
 from src.library.service import Library
@@ -192,6 +194,174 @@ def tick(lib, lane="all"):
     with lib.ledger.tx() as db:
         db.execute("UPDATE jobs SET due=0")
     return Worker(lib).tick(lane)
+
+
+def rewrite_epub(book, *, chapter, ncx=None, large_member=None):
+    out = io.BytesIO()
+    with ZipFile(io.BytesIO(book)) as original, ZipFile(out, "w") as archive:
+        for entry in original.infolist():
+            data = original.read(entry)
+            if entry.filename == "Book/text.xhtml":
+                data = chapter(data)
+            archive.writestr(entry, data)
+        if ncx:
+            archive.writestr("Book/legacy.ncx", ncx)
+        if large_member:
+            archive.writestr("Book/large.txt", large_member, compress_type=ZIP_DEFLATED)
+    return out.getvalue()
+
+
+XHTML11_MARKER = (
+    b'<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" '
+    b'"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">\n'
+)
+NCX_MARKER = (
+    b'<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" '
+    b'"http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">\n'
+)
+
+
+def book_with_empty_callback_and_font(
+    *,
+    function_body=b"",
+    font_algorithm=b"http://www.idpf.org/2008/embedding",
+    cipher_target=b"Book/demo.ttf",
+):
+    out = io.BytesIO()
+    with ZipFile(io.BytesIO(EPUB)) as original, ZipFile(out, "w") as archive:
+        for entry in original.infolist():
+            data = original.read(entry)
+            if entry.filename == "Book/text.xhtml":
+                data = data.replace(b"</head><body>", b'</head><body onload="startup();">')
+                data = data.replace(b"</head>", b'<script src="noop.js"></script></head>')
+            elif entry.filename == "Book/package.opf":
+                data = data.replace(b'<item id="text" ', b'<item id="text" properties="scripted" ')
+                data = data.replace(
+                    b"</manifest>",
+                    b'<item id="font" href="demo.ttf" media-type="font/ttf"/>'
+                    b'<item id="js" href="noop.js" media-type="text/javascript"/></manifest>',
+                )
+            archive.writestr(entry, data)
+        archive.writestr("Book/noop.js", b"function startup() {" + function_body + b"}")
+        archive.writestr("Book/demo.ttf", b"synthetic-font-placeholder")
+        archive.writestr(
+            "META-INF/encryption.xml",
+            b'<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" '
+            b'xmlns:e="http://www.w3.org/2001/04/xmlenc#">'
+            b'<e:EncryptedData><e:EncryptionMethod Algorithm="' + font_algorithm + b'"/>'
+            b'<e:CipherData><e:CipherReference URI="'
+            + cipher_target
+            + b'"/></e:CipherData></e:EncryptedData></encryption>',
+        )
+    return out.getvalue()
+
+
+def test_mcp_stages_a_static_copy_and_keeps_original(setup):
+    lib, source, _, app = setup
+    book = book_with_empty_callback_and_font()
+    source.side_effect = lambda _: httpx.Response(200, stream=httpx.ByteStream(book))
+    lib.clients[1].download = lambda *args: lib.clients[1].raw
+    with app() as client:
+        queued = call(client, "a", "library_import_file", **reference(), delivery="none")["result"]
+        assert tick(lib, "download") and tick(lib, "effects") and tick(lib, "effects")
+        result = call(client, "a", "library_job_status", job_id=queued["job_id"])["result"]
+        assert result["state"] == "ready", result
+        assert result["repaired"] and result["sha256"] == digest(book)
+        assert (lib.ledger.root / "originals" / f"{digest(book)}.epub").read_bytes() == book
+        with ZipFile(io.BytesIO(lib.clients[1].raw)) as archive:
+            assert "Book/noop.js" not in archive.namelist()
+            assert b"onload=" not in archive.read("Book/text.xhtml")
+            assert archive.read("Book/demo.ttf") == b"synthetic-font-placeholder"
+
+
+def test_active_code_and_encrypted_non_font_content_remain_blocked():
+    with pytest.raises(ActiveBookContent):
+        validate(
+            book_with_empty_callback_and_font(function_body=b"return 123;"), "epub", 30_000_000
+        )
+    with pytest.raises(InvalidBook):
+        validate(
+            book_with_empty_callback_and_font(font_algorithm=b"urn:unknown"), "epub", 30_000_000
+        )
+    with pytest.raises(InvalidBook):
+        validate(
+            book_with_empty_callback_and_font(cipher_target=b"Book/text.xhtml"), "epub", 30_000_000
+        )
+
+
+def test_legacy_epub_is_available_and_editable_after_mcp_import(setup):
+    lib, source, _, app = setup
+    book = rewrite_epub(
+        EPUB,
+        chapter=lambda data: (
+            XHTML11_MARKER + data.replace(b"<p>", b'<p title="One&nbsp;two">One&nbsp;')
+        ),
+        ncx=NCX_MARKER + b'<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"/>',
+    )
+    source.side_effect = lambda _: httpx.Response(200, stream=httpx.ByteStream(book))
+    lib.clients[1].download = lambda *args: lib.clients[1].raw
+    with app() as client:
+        queued = call(client, "a", "library_import_file", **reference(), delivery="none")["result"]
+        assert tick(lib, "download") and tick(lib, "effects") and tick(lib, "effects")
+        result = call(client, "a", "library_job_status", job_id=queued["job_id"])["result"]
+        assert result["state"] == "ready", result
+        assert result["sha256"] == digest(book)
+        assert lib.clients[1].raw == book and lib.clients[1].uploads == 1
+        assert not result.get("delivery_ids") and not lib.mailer.send.called
+        edit = call(
+            client,
+            "a",
+            "library_update_metadata",
+            book_id=result["book_id"],
+            idempotency_key="tag-legacy-synthetic-epub",
+            changes={"tags": ["Prueba sintética"]},
+        )["result"]
+        assert tick(lib, "effects")
+        assert lib.clients[1].changes == (result["book_id"], {"tags": ["Prueba sintética"]})
+        assert (
+            call(client, "a", "library_job_status", job_id=edit["job_id"])["result"]["state"]
+            == "ready"
+        )
+
+
+@pytest.mark.parametrize(
+    ("chapter", "member", "error"),
+    [
+        (
+            lambda data: (
+                XHTML11_MARKER.replace(b">\n", b' [<!ENTITY notAllowed "test">]>\n') + data
+            ),
+            None,
+            "invalid_epub",
+        ),
+        (
+            lambda data: XHTML11_MARKER.replace(b"www.w3.org", b"example.invalid") + data,
+            None,
+            "invalid_epub",
+        ),
+        (
+            lambda data: XHTML11_MARKER + data.replace(b"<p>", b'<p title="&undefined;">'),
+            None,
+            "invalid_epub",
+        ),
+        (lambda data: data, b"zero" * 400_000, "decompression_limit_exceeded"),
+    ],
+)
+def test_mcp_still_quarantines_unsafe_or_invalid_epubs(setup, chapter, member, error):
+    lib, source, _, app = setup
+    book = rewrite_epub(EPUB, chapter=chapter, large_member=member)
+    source.side_effect = lambda _: httpx.Response(200, stream=httpx.ByteStream(book))
+    with app() as client:
+        queued = call(client, "a", "library_import_file", **reference(), delivery="none")["result"]
+        assert tick(lib, "download")
+        result = call(client, "a", "library_job_status", job_id=queued["job_id"])["result"]
+        assert (result["state"], result["error"], result["error_phase"]) == (
+            "quarantined",
+            error,
+            "admission",
+        )
+        assert result["diagnostic"]["component"] == "books_hub_admission"
+        assert lib.clients[1].uploads == 0
 
 
 def test_public_https_requires_an_explicit_grant(setup):
@@ -888,6 +1058,60 @@ def test_public_policy_handles_native_batch_url_and_disabled_keeps_binary(setup)
         assert check_patch(client, "s", binary["transfer_path"], 0, EPUB)["state"] == "cancelled"
 
 
+def test_effective_limit_in_discovery_and_all_intake_routes(setup):
+    lib, source, _, app = setup
+    lib.limit = len(EPUB)
+    too_large = len(EPUB) + 1
+    options = dict(
+        library_id=1, idempotency_key="over-effective-limit", size=too_large, sha256=digest(EPUB)
+    )
+    with app() as client:
+        tools = {t["name"]: t for t in rpc(client, "a", "tools/list", {})["tools"]}
+        for name in (
+            "library_import_file",
+            "library_import_batch",
+            "library_import_from_url",
+            "library_upload_begin",
+        ):
+            schema = tools[name]["inputSchema"]
+            field = (
+                schema["$defs"]["Attachment"]
+                if name in ("library_import_file", "library_import_batch")
+                else schema
+            )
+            size = field["properties"]["size"]
+            assert next(
+                item["maximum"] for item in size.get("anyOf", [size]) if item["type"] == "integer"
+            ) == len(EPUB)
+        file = reference(size=too_large)["file"]
+        responses = [
+            call(client, "a", "library_import_file", file=file, **options),
+            call(
+                client,
+                "a",
+                "library_import_batch",
+                library_id=1,
+                idempotency_key="batch-over-limit",
+                files=[file],
+            )["result"]["items"][0],
+            call(
+                client,
+                "a",
+                "library_import_from_url",
+                reference_id="example",
+                filename="example.epub",
+                download_url=URL,
+                **options,
+            ),
+            call(client, "a", "library_upload_begin", filename="example.epub", **options),
+        ]
+        for response in responses:
+            assert response["error"] == "file_too_large"
+            assert response["diagnostic"]["limit_bytes"] == len(EPUB)
+            assert response["diagnostic"]["declared_bytes"] == too_large
+        assert not source.called
+
+
 def test_expired_reference_can_rotate_file_id_with_same_verified_digest(setup):
     lib, source, _, app = setup
     params = dict(**reference(), delivery="none", review=True, size=len(EPUB), sha256=digest(EPUB))
@@ -903,6 +1127,7 @@ def test_expired_reference_can_rotate_file_id_with_same_verified_digest(setup):
             "attachment_expired",
             "response",
         )
+        assert status["diagnostic"]["retryable"]
         changed = dict(
             file_id="new-host-file-id", download_url=f"https://{SOURCE}/download?sig=new"
         )
