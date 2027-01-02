@@ -86,19 +86,69 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 <details><summary>¿Tu EPUB aparece como ZIP?</summary><p>Apple Books puede guardar un libro como carpeta con nombre .epub. Selecciona el archivo EPUB original o una copia empaquetada como EPUB. Cambiar la extensión de un ZIP no basta.</p></details>
 {% endif %}
 </section>{% elif targets %}<p><a href="/control?batch=1#import">Subir un lote grande de archivos</a></p>{% endif %}
+{% if owner_mode and not ticket %}
+<details id="metadata" {{'open' if metadata_preview or metadata_results}}><summary>Títulos y series</summary>
+<form method="post" action="/control#metadata">{{hidden('metadata_preview')}}
+<label>IDs de Calibre, separados por comas<input name="book_ids" maxlength="120" required></label>
+<label><input type="checkbox" name="read_epub" value="yes"> Consultar la serie del EPUB disponible</label>
+<button>Revisar títulos y series</button></form>
+{% if metadata_preview %}
+<form method="post" action="/control#metadata">{{hidden('metadata_apply')}}
+<input type="hidden" name="book_ids" value="{{metadata_preview|map(attribute='book.id')|join(',')}}">
+{% for item in metadata_preview %}
+{% set id=item.book.id %}
+<fieldset><legend>{{id}} · {{item.book.title}}</legend>
+<label><input type="checkbox" name="select_{{id}}" value="yes" {{'checked' if item.changes}}> Aplicar cambios en este libro</label>
+<input type="hidden" name="version_{{id}}" value="{{item.version}}">
+<label>Título<input name="title_{{id}}" value="{{item.changes.get('title', item.book.title)}}" maxlength="160" required></label>
+<label>Serie<input name="series_{{id}}" value="{{item.changes.get('series', item.book.series or '')}}" maxlength="160"></label>
+<label>Posición<input type="number" step="any" min="0" max="99999" name="series_index_{{id}}" value="{{item.changes.get('series_index', item.book.series_index if item.book.series else '')}}"></label>
+{% if item.changes %}<p>Propuesta basada en {{'el EPUB' if item.source=='epub' else 'la serie de Calibre'}}.</p>{% endif %}
+</fieldset>
+{% endfor %}<button>Aplicar ediciones seleccionadas</button></form>
+{% endif %}
+{% if metadata_results %}<ul>{% for item in metadata_results %}
+<li>Libro {{item.book_id}} · {{item.error or ('Sin cambios' if item.no_change else 'Trabajo en cola')}}{% if item.job_id %} · {{item.job_id}}{% endif %}</li>
+{% endfor %}</ul>{% endif %}
+</details>
+{% endif %}
 <details id="kindle" {{'open' if show_kindle}}><summary>Kindle y envíos · {{'Configurar' if delivery else 'Envío desactivado'}}</summary>
 {% if not delivery %}<aside>Puedes registrar tu Kindle. El envío por correo está desactivado.</aside>{% endif %}
 <section id="devices"><h2>Cuentas y Kindle</h2>
+{% if owner_mode %}<p>Amazon.es · Destinos SMTP configurados en Books Hub. El inventario de la nube y la lista de dispositivos de Amazon requieren consulta en <a href="https://www.amazon.es/mycd">Gestionar contenido y dispositivos</a>.</p>{% endif %}
+{% if owner_mode and accounts %}
+<details><summary>Inventario observado en Amazon.es</summary>
+<p>Registra el ID exacto que comprobaste en Amazon. Para una ausencia, usa el mismo tipo e ID de una observación anterior.</p>
+<form method="post">{{hidden('kindle_observe')}}
+<label>ID de biblioteca de Amazon<input name="remote_id" pattern="[a-zA-Z0-9._\-]{6,120}" required></label>
+<label>Tipo<select name="remote_type"><option value="personal_document">Documento personal</option><option value="purchase">Compra</option><option value="sample">Muestra</option><option value="loan">Préstamo</option><option value="other">Otro</option></select></label>
+<label>Observación<select name="presence"><option value="present">Presente</option><option value="absent">Ausente de la nube</option></select></label>
+<label>Título del documento presente<input name="title" maxlength="160"></label>
+<label>ID de Calibre, si coincide la edición<input type="number" name="book_id" min="1" max="2147483647"></label>
+<label><input type="checkbox" name="confirmed" value="yes" required> He comprobado el ID y el estado en la biblioteca de Amazon.es</label>
+<button>Registrar observación</button></form>
+{% for item in kindle_inventory['items'] %}
+<p>{{item.title}} · {{'Presente' if item.presence == 'present' else 'Ausente'}} · {{item.remote_id}}{% if item.book_id %} · Calibre {{item.book_id}}{% endif %}</p>
+{% endfor %}
+</details>
+{% endif %}
 {% for d in devices %}<div class="row"><div><strong>{{d.account_label}} / {{d.label}}</strong><br><small>{{'Desactivado' if not d.enabled else ('Recepción verificada' if d.verified else 'Falta confirmar la prueba')}}</small></div>{{button('toggle_device',d.id,'Desactivar' if d.enabled else 'Activar')}}</div>{% endfor %}
 <details {{'open' if not devices}}><summary>Añadir cuenta o dispositivo</summary>
-<form method="post">{{hidden('account')}}<label>Etiqueta de la cuenta Amazon<input name="label" required maxlength="60"></label><button>Crear cuenta</button></form>
+{% if not owner_mode or not accounts %}<form method="post">{{hidden('account')}}<label>Etiqueta de la cuenta Amazon<input name="label" required maxlength="60"></label><button>Crear cuenta</button></form>{% endif %}
 {% if accounts %}<form method="post">{{hidden('device')}}<label>Cuenta<select name="account">{% for a in accounts %}<option value="{{a.id}}">{{a.label}}</option>{% endfor %}</select></label>
 <label>Nombre del dispositivo<input name="label" maxlength="60" required></label><label>Dirección Kindle<input type="email" placeholder="nombre@kindle.com" name="address" required></label><button>Añadir Kindle</button></form>{% endif %}
 </details>
 {% if devices and delivery %}<h3>Probar un dispositivo</h3><p>Autoriza primero el remitente en Amazon. Confirma la recepción en Actividad cuando veas el libro en tu Kindle.</p>
 {% for action,label in [('test','Enviar prueba'),('send','Enviar libro'),('resend','Reenviar expresamente')] %}
+{% if action=='resend' and owner_mode %}
+<form method="post">{{hidden('resend', '')}}
+<p>Reenviar el mismo EPUB puede crear otra copia en Amazon.es. El progreso, las notas y los subrayados podrían seguir asociados a la copia anterior.</p>
+<label>ID del envío anterior<input name="delivery_id" pattern="[a-f0-9]{32}" required></label>
+<label>Motivo del reenvío<input name="reason" minlength="4" maxlength="200" required></label><button>{{label}}</button></form>
+{% else %}
 <form method="post">{{hidden(action)}}{{destinations(action!='test')}}{% if action!='test' %}<label>ID del libro en CWA<input type="number" min="1" name="book_id" required></label>{% endif %}
 {% if action=='resend' %}<label>Motivo del reenvío<input name="reason" minlength="4" required></label>{% endif %}<button>{{label}}</button></form>
+{% endif %}
 {% endfor %}{% endif %}</section>
 <section id="rules"><h2>Reglas de envío</h2><p>Se aplican a los libros que añadas a partir de ahora. Solo se envía una copia por cuenta. Las reglas manuales se guardan en pausa.</p>
 {% for r in rules %}<div class="row"><div><strong>{{'Activo' if r.active else 'En pausa'}} · {{r.label}} · EPUB verificado</strong><br><small>Biblioteca {{r.library}} · {{r.language or 'Todos los idiomas'}} · {{r.source or 'Cualquier origen'}} · Estante {{r.shelf or 'cualquiera'}} · Prioridad {{r.priority}}</small></div>{{button('toggle_rule',r.id,'Pausar' if r.active else 'Activar envío automático')}}</div>{% endfor %}
@@ -111,6 +161,9 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 </details>
 {% set states = dict(downloading='Descargando la edición',queued='En cola', processing='Procesando', submitting='Importando', receiving='Recibiendo', ready='Completado', failed='No se ha completado', review='Requiere revisión', uncertain='Resultado sin confirmar', cancelled='Cancelado', quarantined='En cuarentena', approval='Pendiente de aprobación', awaiting_upload='Esperando archivo', sending='Enviando', smtp_accepted='Aceptado por el servidor de correo', mutating='Aplicando cambios') %}
 <section id="jobs"><div class="row"><h2>Actividad</h2><a href="/control#jobs">Actualizar</a></div>
+{% if owner_mode %}<details><summary>Eliminar un libro</summary>
+<form method="post">{{hidden('propose_delete')}}<label>ID del libro en Calibre<input type="number" name="book_id" min="1" max="2147483647" required></label><button>Revisar el borrado</button></form>
+</details>{% endif %}
 {% for j in jobs %}<div class="row"><div><strong>{{{'import':'Importación','send':'Envío','request':'Solicitud'}.get(j.kind,'Cambio')}} · {{'En biblioteca' if j.kind == 'import' and j.state == 'ready' else states.get(j.state,j.state)}}</strong>
 {% if j.error in ('duplicate','cwa_duplicate') %} · Posible duplicado{% endif %}
 {% if j.error == 'conversion_required' %} · Falta la conversión a EPUB. No se ha enviado.{% endif %}
@@ -122,10 +175,27 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% if j.error=='check_toc' %} · Revisa el índice. No se ha enviado.{% endif %}
 {% if j.error in ('provider_disabled','result_not_found') %} · Vuelve a buscar la edición. La fuente ha cambiado o ha caducado el resultado.{% endif %}
 {% if j.error in ('provider_limit','provider_unavailable','provider_refused') %} · La fuente no está disponible. Cancela este trabajo antes de repetir la búsqueda.{% endif %}
-{% if j.data.delivery_error %} · Comprueba los destinos de envío.{% endif %}
+{% if j.data.delivery_error=='metadata_review' %} · Revisa la propuesta de título o serie antes de enviar.
+{% elif j.data.delivery_error %} · Comprueba los destinos de envío.{% endif %}
 {% if j.data.book_id %} · {% if integrated %}<a href="/book/{{j.data.book_id}}">Abrir libro {{j.data.book_id}}</a>{% else %}Libro {{j.data.book_id}}{% endif %}{% endif %}
 {% if j.data.receipt %} · Recepción confirmada{% endif %}<details><summary>Detalles</summary><small>{{j.id}} {{j.error or ''}}</small></details></div>
-{% if j.state=='approval' %}<pre>{{j.data|tojson(indent=2)}}</pre>{{button('approve',j.id,'Aprobar cambio','danger')}}{% endif %}
+{% if j.kind=='delete' and j.data.kindle_deletion %}
+{% if j.state=='approval' %}
+<form method="post">{{hidden('approve',j.id)}}
+<p>Eliminar «{{j.data.title}}» del catálogo.</p>
+<p>{{j.data.kindle_deletion.notice}}</p>
+{% if j.data.kindle_deletion.targets %}
+<p>Documentos personales vinculados para retirada manual en Amazon.es.</p>
+<ul>{% for item in j.data.kindle_deletion.targets %}<li>{{item.title}} · {{item.remote_id}}</li>{% endfor %}</ul>
+{% else %}<p>La copia en Amazon.es requiere identificación antes de cualquier retirada.</p>{% endif %}
+<label><input type="checkbox" name="confirm_kindle" value="yes" required> Entiendo el efecto y confirmo el borrado</label>
+<button class="danger">Eliminar libro</button></form>
+{% elif j.data.kindle_deletion.state=='manual_action' %}
+<p>Eliminado de Calibre. El borrado en Amazon.es requiere acción manual sobre la copia exacta.</p>
+{% elif j.data.kindle_deletion.state=='owner_observed_absent' %}
+<p>Eliminado de Calibre. El propietario registró la ausencia de las copias vinculadas en Amazon.es.</p>
+{% endif %}
+{% elif j.state=='approval' %}<pre>{{j.data|tojson(indent=2)}}</pre>{{button('approve',j.id,'Aprobar cambio','danger')}}{% endif %}
 {% if j.state in ['failed','approval','queued','downloading','review','awaiting_upload'] %}{{button('cancel',j.id,'Cancelar')}}{% endif %}
 {% if j.state=='smtp_accepted' and not j.data.receipt %}{% if j.data.test %}{% for d in devices if d.id==j.data.device_id and d.enabled %}
 <form method="post" action="/control#jobs"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="id" value="{{j.id}}">
@@ -137,7 +207,7 @@ strong{font-weight:620}.login{max-width:450px;margin:14vh auto}.login label{widt
 {% else %}<button name="action" value="confirm">Verificar Kindle</button>{% endif %}</form>
 {% endfor %}{% else %}{{button('confirm',j.id,'He recibido el libro','')}}{% endif %}{% endif %}
 {% if j.state=='uncertain' %}<form method="post">{{hidden('reconcile',j.id)}}<label>Resultado de la comprobación<input name="reason" required minlength="4" maxlength="200"></label><button class="quiet">Cerrar sin repetir</button></form>{% endif %}
-{% if j.kind=='send' and j.state in ['failed','uncertain'] %}<form method="post">{{hidden('retry',j.id)}}<label>Comprueba primero si llegó. Indica el motivo para repetir<input name="reason" required minlength="4"></label><button class="danger">Reintentar</button></form>{% endif %}
+{% if j.kind=='send' and ((j.state=='failed' and j.error=='smtp_transient') or (not owner_mode and j.state in ['failed','uncertain'])) %}<form method="post">{{hidden('retry',j.id)}}<label>Comprueba primero si llegó. Indica el motivo para repetir<input name="reason" required minlength="4"></label><button class="danger">Reintentar</button></form>{% endif %}
 </div>{% else %}<p>No hay operaciones en esta página.</p>{% endfor %}
 <nav>{% if page>1 %}<a href="?page={{page-1}}#jobs">Más recientes</a>{% endif %}{% if jobs|length==50 %}<a href="?page={{page+1}}#jobs">Anteriores</a>{% endif %}</nav></section>
 {% endif %}</main></html>

@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS audit(
  id INTEGER PRIMARY KEY, owner INTEGER, object TEXT, event TEXT, at INTEGER);
 CREATE TABLE IF NOT EXISTS bridge_settings(
  name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kindle_inventory(
+ owner INTEGER NOT NULL, account TEXT NOT NULL REFERENCES accounts(id), remote_id TEXT NOT NULL,
+ remote_type TEXT NOT NULL, title TEXT NOT NULL, book_id INTEGER,
+ linked_version TEXT, presence TEXT NOT NULL, observed INTEGER NOT NULL,
+ PRIMARY KEY(owner,account,remote_type,remote_id));
+CREATE INDEX IF NOT EXISTS kindle_inventory_book ON kindle_inventory(owner,account,book_id);
 """
 
 FEDERATION = """
@@ -104,14 +110,21 @@ def transition(db, j, state, error=None, delay=0):
     event(db, j["owner"], j["id"], state)
 
 
-def reserve(db, owner, kind, idem, params, state, data=None):
+def existing_job(db, owner, kind, idem, params):
     signature = json.dumps([kind, params], sort_keys=True)
     old = db.execute(
         "SELECT id,fingerprint FROM jobs WHERE owner=? AND idem=?", (owner, idem)
     ).fetchone()
     if old:
         require(signature == old["fingerprint"], "key_conflict")
-        return job(db, owner, old["id"]), False
+        return job(db, owner, old["id"])
+    return None
+
+
+def reserve(db, owner, kind, idem, params, state, data=None):
+    if old := existing_job(db, owner, kind, idem, params):
+        return old, False
+    signature = json.dumps([kind, params], sort_keys=True)
     ident = uid()
     details = dict(data or params)
     if actor := mcp_actor.get():

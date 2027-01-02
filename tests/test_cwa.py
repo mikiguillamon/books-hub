@@ -254,9 +254,9 @@ def test_shelves_are_private_and_not_shared(pair):
 
 def test_update_and_delete_recheck_roles_and_limit_fields(pair):
     cwa, server = pair
-    with pytest.raises(CWAError, match="cwa_forbidden"):
+    with pytest.raises(CWAError, match="cwa_role_delete_books_required"):
         cwa.delete_book(17)
-    with pytest.raises(CWAError, match="cwa_forbidden"):
+    with pytest.raises(CWAError, match="cwa_role_edit_required"):
         cwa.update_metadata(17, {"title": "Updated"})
     with pytest.raises(CWAError, match="invalid_metadata"):
         cwa.update_metadata(17, {"cover_url": "http://invalid/"})
@@ -291,7 +291,7 @@ def test_update_and_delete_recheck_roles_and_limit_fields(pair):
 
 def test_convert_cover_and_remove_format_upstream_contract(pair):
     cwa, server = pair
-    with pytest.raises(CWAError, match="cwa_forbidden"):
+    with pytest.raises(CWAError, match="cwa_role_edit_required"):
         cwa.convert(17, "PDF")
     server.me = {**ME, "role": {**ME["role"], "edit": True, "delete_books": True}}
     server.routes = {

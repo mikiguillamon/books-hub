@@ -14,6 +14,8 @@ import httpx
 
 from src.providers.normalize import isbn13
 
+from .metadata import series_key
+
 _API = "/api/v1"
 _UPLOAD_STATES = {
     "queued",
@@ -136,6 +138,7 @@ class CWA:
         transport: httpx.BaseTransport | None = None,
         timeout: float = 30,
         expected_user_id: int | None = None,
+        library_id: int | None = None,
     ):
         base = httpx.URL(url)
         if (
@@ -151,6 +154,7 @@ class CWA:
         self._user = username
         self._password = password
         self._user_id = _positive(expected_user_id) if expected_user_id is not None else None
+        self.library_id = _positive(library_id) if library_id is not None else None
         self._lock = RLock()
         self._client = httpx.Client(
             base_url=base,
@@ -223,7 +227,48 @@ class CWA:
 
     def libraries(self) -> list[dict]:
         with self._session() as me:
-            return _catalog(me)
+            return self._libraries(me)
+
+    def _libraries(self, me):
+        libraries = _catalog(me)
+        if self.library_id is None:
+            return libraries
+        return [
+            lib
+            for lib in libraries
+            if lib["id"] == self.library_id and lib["kind"] == "own" and lib["is_private"]
+        ]
+
+    def owner_preflight(self):
+        with self._session() as me:
+            roles = me["role"]
+            libraries = self._libraries(me)
+            return {
+                "library_id": self.library_id,
+                "private_library": bool(libraries),
+                "non_admin": roles["admin"] is False,
+                "roles": {
+                    role: roles[role] is True
+                    for role in (
+                        "viewer",
+                        "edit",
+                        "delete_books",
+                        "upload",
+                        "download",
+                        "edit_shelfs",
+                    )
+                },
+                "upload_target": any(lib["can_upload"] for lib in libraries),
+                "native_delivery_disabled": self._json("GET", "/auth/me/profile")["profile"][
+                    "auto_send_enabled"
+                ]
+                is False,
+            }
+
+    @staticmethod
+    def _require_role(me, role, *, allow_admin=False):
+        if not (me["role"][role] or (allow_admin and me["role"]["admin"])):
+            raise CWAError(f"cwa_role_{role}_required", 403)
 
     def search(
         self,
@@ -234,9 +279,11 @@ class CWA:
     ) -> dict:
         with self._session() as me:
             selected = "all"
+            if library_id is None:
+                library_id = self.library_id
             if library_id is not None:
                 # CWA silently falls back to the default on an invalid selector.
-                if _positive(library_id) not in {lib["id"] for lib in _catalog(me)}:
+                if _positive(library_id) not in {lib["id"] for lib in self._libraries(me)}:
                     raise CWAError("cwa_forbidden", 403)
                 selected = str(library_id)
             params = _paging(page, per_page)
@@ -255,7 +302,13 @@ class CWA:
 
     def get_book(self, book_id: int) -> dict:
         with self._session():
-            return _book(self._json("GET", f"/books/{_positive(book_id)}"), detail=True)
+            return self._get_book(book_id)
+
+    def _get_book(self, book_id):
+        book = _book(self._json("GET", f"/books/{_positive(book_id)}"), detail=True)
+        if self.library_id is not None and self.library_id not in book["library_ids"]:
+            raise CWAError("cwa_not_found", 404)
+        return book
 
     def _require_single_sender(self) -> None:
         # A profile can change while the bridge is running. Do not cache this setting.
@@ -266,8 +319,9 @@ class CWA:
     def upload(self, path: str | Path, library_id: int) -> str:
         """Only for files already validated and staged by the importer."""
         with self._session() as me:
+            self._require_role(me, "upload")
             if _positive(library_id) not in {
-                lib["id"] for lib in _catalog(me) if lib["can_upload"]
+                lib["id"] for lib in self._libraries(me) if lib["can_upload"]
             }:
                 raise CWAError("cwa_forbidden", 403)
             self._require_single_sender()
@@ -296,8 +350,9 @@ class CWA:
         if fmt not in {"EPUB", "PDF"} or max_bytes < 1:
             raise CWAError("invalid_download", 400)
         with self._session() as me:
-            if not me["role"]["download"]:
-                raise CWAError("cwa_forbidden", 403)
+            self._require_role(me, "download")
+            if self.library_id is not None:
+                self._get_book(book_id)
             self._require_single_sender()
             path = f"/download/{_positive(book_id)}/{fmt.lower()}"
             with self._client.stream("GET", path) as response:
@@ -337,6 +392,16 @@ class CWA:
             if action == "list":
                 return {"items": self._private_shelves()}
             if action == "create" and name and name.strip():
+                if self.library_id is not None:
+                    same = [
+                        shelf
+                        for shelf in self._private_shelves()
+                        if series_key(shelf["name"]) == series_key(name)
+                    ]
+                    if len(same) == 1:
+                        return same[0]
+                    if same:
+                        raise CWAError("cwa_shelf_ambiguous", 409)
                 row = self._json("POST", "/shelves", json={"name": name, "is_public": False})
                 return {k: row[k] for k in ("id", "name", "count")}
             if not shelf_id:
@@ -366,8 +431,7 @@ class CWA:
         if not changes or changes.keys() - _FIELDS:
             raise CWAError("invalid_metadata", 400)
         with self._session() as me:
-            if not (me["role"]["edit"] or me["role"]["admin"]):
-                raise CWAError("cwa_forbidden", 403)
+            self._require_role(me, "edit", allow_admin=True)
             path = f"/books/{_positive(book_id)}"
             changes = dict(changes)
             if "isbn" in changes:
@@ -385,8 +449,7 @@ class CWA:
 
     def update_cover(self, book_id: int, cover: bytes) -> dict:
         with self._session() as me:
-            if not me["role"]["edit"]:
-                raise CWAError("cwa_forbidden", 403)
+            self._require_role(me, "edit")
             data = self._json(
                 "POST",
                 f"/books/{_positive(book_id)}/cover",
@@ -401,8 +464,7 @@ class CWA:
         if source not in {"PDF", "DOCX", "MOBI", "FB2", "CBZ"}:
             raise CWAError("invalid_format", 400)
         with self._session() as me:
-            if not (me["role"]["edit"] or me["role"]["admin"]):
-                raise CWAError("cwa_forbidden", 403)
+            self._require_role(me, "edit", allow_admin=True)
             self._require_single_sender()
             result = self._json(
                 "POST", f"/books/{_positive(book_id)}/convert", json={"from": source, "to": "EPUB"}
@@ -438,15 +500,13 @@ class CWA:
         if fmt not in {"EPUB", "PDF", "DOCX", "MOBI", "FB2", "CBZ"}:
             raise CWAError("invalid_format", 400)
         with self._session() as me:
-            if not (me["role"]["delete_books"] or me["role"]["admin"]):
-                raise CWAError("cwa_forbidden", 403)
+            self._require_role(me, "delete_books")
             return self._json("DELETE", f"/books/{_positive(book_id)}/formats/{fmt}")
 
     def delete_book(self, book_id: int) -> dict:
         """Irreversible for all readers. Caller must first verify human approval."""
         with self._session() as me:
-            if not me["role"]["delete_books"]:
-                raise CWAError("cwa_forbidden", 403)
+            self._require_role(me, "delete_books")
             self._json("DELETE", f"/books/{_positive(book_id)}")
             return {"deleted": True, "book_id": book_id}
 

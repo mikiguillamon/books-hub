@@ -43,6 +43,12 @@ def check_reader(client, book):
     assert 'id="upload"' in client.get("/control?batch=1").text
     assert client.get("/control?page=1").status_code == 200
     assert client.get("/control/").status_code == 403
+    assert client.delete("/api/v1/books/1").status_code == 403
+    assert (
+        client.post("/api/v1/books/bulk", json={"action": "delete", "book_ids": [1]}).status_code
+        == 403
+    )
+    assert client.post("/api/v1/books/merge", json={}).status_code == 403
     csrf = re.search(r'name="csrf" value="([a-f0-9]+)"', panel.text)[1]
     # Exercise Origin and CSRF without creating persistent devices or jobs.
     form = {"action": "account", "label": "", "csrf": csrf}

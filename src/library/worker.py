@@ -11,8 +11,10 @@ from .cwa import CWAError
 from .edition import prepare_edition, reading_fingerprint
 from .ingest import InvalidBook, digest, store, validate
 from .kindle import check_attachment, normalized, payload_id, useful_title
+from .kindle_inventory import deletion_preview
 from .ledger import Problem, job, mcp_actor, now, require, transition
 from .mail import attachment_title
+from .metadata import suggest_metadata
 from .service import claim, device, matches
 from .verification import challenge
 
@@ -243,6 +245,10 @@ class Worker:
             return self.finish(j, "review", "check_metadata")
         if "EPUB" not in book["formats"]:
             return self.finish(j, "review", "conversion_required")
+        if self.lib.owner_library_id is not None:
+            suggestion = suggest_metadata(book, d.get("embedded_series"))
+            if suggestion["changes"]:
+                d["normalization"] = suggestion
         d["conversion_seconds"] = max(0, now() - d.get("submitted_at", j["created"]))
         if "edition" in d or "transfer" in d:
             try:
@@ -277,7 +283,10 @@ class Worker:
                 return self.finish(j, "review", exc.code)
             if not output["toc"] or not d["quality"]["toc"]:
                 return self.finish(j, "review", "check_toc")
-        d["delivery_ids"] = self.lib.automations(owner, j, book)
+        if d.get("normalization"):
+            d["delivery_error"] = "metadata_review"
+        else:
+            d["delivery_ids"] = self.lib.automations(owner, j, book)
         logging.getLogger("uvicorn.error").info(
             json.dumps(
                 dict(
@@ -331,7 +340,7 @@ class Worker:
                 require(rule and matches(rule, d["source"], book), "rule_disabled")
             # An account normally needs just one archived copy, even with overlapping rules.
             token = f"{target['account']}/{checksum}"
-            if d["reason"] and "mcp_credential" in d:
+            if d["reason"] and ("mcp_credential" in d or self.lib.owner_library_id is not None):
                 require(
                     not db.execute(
                         """SELECT 1 FROM jobs WHERE owner=? AND kind='send' AND id!=?
@@ -382,12 +391,33 @@ class Worker:
         if j["kind"] == "cover":
             cover = (self.ledger.root / "versions" / f"{d['staged']}.png").read_bytes()
             require(digest(cover) == d["staged"], "storage_integrity")
-        self.finish(j, "mutating")
+        if j["kind"] == "delete" and self.lib.owner_library_id is not None:
+            require(d.get("kindle_deletion", {}).get("confirmed_at"), "delete_preview_required")
+            with self.ledger.tx() as db:
+                preview = deletion_preview(db, owner, d["book_id"])
+                require(
+                    all(
+                        value == d["kindle_deletion"].get(field) for field, value in preview.items()
+                    ),
+                    "kindle_targets_changed",
+                )
+                transition(db, j, "mutating")
+        else:
+            self.finish(j, "mutating")
         if j["kind"] == "request":
             result = self.lib.catalog(owner).request(d["result_id"])
             d.update(remote=result["job_id"], request_status=result["status"])
         elif j["kind"] == "delete":
             client.delete_book(d["book_id"])
+            if self.lib.owner_library_id is not None:
+                try:
+                    client.get_book(d["book_id"])
+                except CWAError as exc:
+                    if exc.code != "cwa_not_found":
+                        raise Problem("cwa_delete_unconfirmed") from None
+                else:
+                    raise Problem("cwa_delete_unconfirmed")
+                d["kindle_deletion"].update(local_deleted_at=now(), state="manual_action")
         elif j["kind"] == "metadata":
             client.update_metadata(d["book_id"], d["changes"])
         elif j["kind"] == "remove_format":

@@ -6,6 +6,8 @@ Catálogo privado en Calibre-Web Automated, solicitudes en Shelfmark y un servic
 
 ## Añadir un libro
 
+La [guía de Books Hub con Amazon.es](docs/books-hub-kindle.md) explica el modo propietario, la normalización de series y el alcance de Kindle comprobado hasta ahora.
+
 Con un cliente habilitado para la [API MCP privada](docs/mcp.md#adjuntos-de-chatgpt), puedes importar un archivo por referencia autorizada o por transferencia binaria. El trabajo indica cuándo aparece el libro en la biblioteca, si requiere revisión y qué entregas han quedado en cola.
 
 Entra en **Subir libros** desde Calibre-Web Automated. El formulario del catálogo entrega los archivos a la cola validada de la biblioteca y consulta el progreso en la misma pantalla. Cuando se complete la importación puedes abrir el libro. El envío automático requiere una regla activa y un dispositivo verificado. [Acceso integrado](docs/infra.md#una-sola-sesión-de-lector).

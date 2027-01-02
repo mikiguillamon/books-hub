@@ -17,8 +17,11 @@ import httpx
 from defusedxml.ElementTree import fromstring
 
 from src.library.cwa import CWA, CWAError
+from src.library.edition import reading_fingerprint
 from src.library.ingest import store, validate
+from src.library.metadata import epub_series
 from src.provision import configure_conversion
+from tests.epub_sample import synthetic
 
 URL = "http://127.0.0.1:18083"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -335,6 +338,84 @@ def check_sharing(owner, other, book_id, book):
     print("OK shared access, private shelf and revocation", flush=True)
 
 
+def check_owner(stack, reader, other, password, target):
+    admin = stack.enter_context(closing(CWA(URL, "admin", password, expected_user_id=1)))
+    client = stack.enter_context(
+        closing(
+            CWA(
+                URL,
+                reader["name"],
+                reader["password"],
+                expected_user_id=reader["cwa_id"],
+                library_id=target,
+            )
+        )
+    )
+    user_path = f"/admin/users/{reader['cwa_id']}"
+    roles = client.owner_preflight()["roles"]
+    enabled = {role: True for role in roles}
+    config = local_api(admin, "GET", "/admin/config")
+    embed = config["features"]["embed_metadata"]
+    local_api(admin, "PATCH", user_path, json={"roles": enabled})
+    book_id = None
+    shelf = None
+    try:
+        local_api(admin, "PATCH", "/admin/config", json={"features": {"embed_metadata": True}})
+        status = client.owner_preflight()
+        require(
+            status["private_library"]
+            and status["non_admin"]
+            and status["upload_target"]
+            and status["native_delivery_disabled"]
+            and all(status["roles"].values()),
+            "Owner roles are not effective",
+        )
+        with tempfile.TemporaryDirectory(dir=".data") as root:
+            path = Path(root) / ("owner-" + Path(root).name + ".epub")
+            original = synthetic("Apuntes de prueba " + Path(root).name, Path(root).name)
+            path.write_bytes(original)
+            book_id = upload(client, path, target)
+        patch = {"title": "Cuaderno del taller", "series": "Costa norte", "series_index": 2.5}
+        book = client.update_metadata(book_id, patch)
+        require(all(book[key] == value for key, value in patch.items()), "Missing metadata change")
+        out = validate(client.download(book_id, "EPUB", 10_000_000), "epub", 10_000_000)
+        require(
+            epub_series(out) == {"series": "Costa norte", "series_index": 2.5},
+            "Stale series in export",
+        )
+        require(
+            reading_fingerprint(out) == reading_fingerprint(original), "Export altered reading text"
+        )
+        shelf = client.manage_shelves("create", name="Colección sintética " + str(book_id))
+        client.manage_shelves("add", shelf["id"], book_id)
+        require(shelf["id"] in client.get_book(book_id)["shelf_ids"], "Missing shelf membership")
+        check_denial(other, book_id, book, "EPUB")
+        client.manage_shelves("remove", shelf["id"], book_id)
+        require(
+            shelf["id"] not in client.get_book(book_id)["shelf_ids"],
+            "Shelf membership still present",
+        )
+        client.delete_book(book_id)
+        try:
+            client.get_book(book_id)
+        except CWAError as exc:
+            require(exc.code == "cwa_not_found", "Unexpected response after deletion")
+            book_id = None
+        else:
+            raise SystemExit("Synthetic book still accessible after deletion")
+        print(
+            "OK owner roles, metadata CRUD, EPUB export, shelf membership and reader isolation",
+            flush=True,
+        )
+    finally:
+        if book_id is not None:
+            client.delete_book(book_id)
+        if shelf is not None:
+            client.manage_shelves("delete", shelf["id"])
+        local_api(admin, "PATCH", "/admin/config", json={"features": {"embed_metadata": embed}})
+        local_api(admin, "PATCH", user_path, json={"roles": roles})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -348,6 +429,8 @@ def main():
             for index, name in enumerate(CORPUS if options.corpus else CORPUS[:1]):
                 i = index % 2
                 check_book(name, clients[i], clients[1 - i], ids[i])
+        if options.corpus:
+            check_owner(stack, readers[0], clients[1], password, ids[0])
 
 
 if __name__ == "__main__":

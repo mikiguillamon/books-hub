@@ -175,8 +175,9 @@ class JobPage(Page):
 
 
 class JobAction(Write, Status):
-    action: Literal["cancel", "continue_import", "retry"]
+    action: Literal["approve", "cancel", "continue_import", "retry"]
     reason: str | None = Field(default=None, min_length=4, max_length=200)
+    confirm_kindle: bool | None = None
 
 
 class Shelf(Write):
@@ -222,6 +223,29 @@ class Metadata(Delete):
     changes: Changes
 
 
+class MetadataPreview(Input):
+    book_ids: list[Id] = Field(min_length=1, max_length=10)
+    read_epub: bool = False
+
+
+class VersionedMetadata(Book):
+    expected_version: str = Field(min_length=1, max_length=64)
+    changes: Changes
+
+
+class MetadataBatch(Write):
+    items: list[VersionedMetadata] = Field(min_length=1, max_length=10)
+
+
+class KindleObservation(Write):
+    remote_id: str = Field(pattern=r"^[a-zA-Z0-9._-]{6,120}$")
+    remote_type: Literal["personal_document", "purchase", "loan", "sample", "other"]
+    presence: Literal["present", "absent"]
+    title: Text | None = None
+    book_id: Id | None = None
+    confirmed: Literal[True]
+
+
 TOOLS = {
     "library_list": (Input, "Bibliotecas visibles y estanterías privadas del lector."),
     "library_search": (Search, "Buscar en el catálogo visible. Deja query vacía para navegar."),
@@ -253,12 +277,32 @@ TOOLS = {
     ),
     "library_delete_book": (
         Delete,
-        "Proponer borrado de un libro privado. Requiere aprobación en el panel.",
+        "Devuelve una propuesta de borrado y sus efectos. Lee el aviso antes de aprobar el trabajo.",
     ),
 }
 LEGACY_TOOLS = frozenset(TOOLS)
 TOOLS.update(
     {
+        "library_preview_metadata": (
+            MetadataPreview,
+            "Devuelve metadatos actuales, versión y propuestas conservadoras sin editar el catálogo.",
+        ),
+        "kindle_sync_status": (
+            Input,
+            "Consulta el estado de la cuenta Amazon.es y qué operaciones se pueden ejecutar desde Books Hub.",
+        ),
+        "kindle_list_inventory": (
+            Page,
+            "Lista los elementos exactos observados por el propietario en la interfaz de Amazon.es.",
+        ),
+        "kindle_record_observation": (
+            KindleObservation,
+            "Registra una presencia o ausencia observada y, con el ID exacto revisado, vincula una ficha.",
+        ),
+        "library_update_metadata_batch": (
+            MetadataBatch,
+            "Encola hasta diez ediciones de metadatos con las versiones revisadas.",
+        ),
         "library_import_file": (
             ImportFile,
             "Importa un adjunto de un cliente MCP por referencia temporal HTTPS. "
@@ -354,7 +398,7 @@ TOOLS.update(
         ),
         "library_manage_job": (
             JobAction,
-            "Cancela un trabajo pendiente, continúa una importación retenida a petición o "
+            "Aprueba una propuesta, cancela un trabajo pendiente, continúa una importación retenida a petición o "
             "reintenta con motivo un envío rechazado de forma transitoria. "
             "Los efectos inciertos requieren conciliación.",
         ),
@@ -384,6 +428,9 @@ PERMISSIONS = {
     "library_set_provider_enabled": "providers:manage",
     "library_request_book": "library:import",
     "library_list_devices": "kindle:read",
+    "kindle_sync_status": "kindle:read",
+    "kindle_list_inventory": "kindle:read",
+    "kindle_record_observation": "kindle:manage",
     "library_get_device": "kindle:read",
     "library_list_delivery_rules": "kindle:read",
     "library_manage_delivery_rules": "kindle:manage",
@@ -396,6 +443,8 @@ PERMISSIONS = {
     "library_send_batch_to_kindle": "kindle:send",
     "library_resend_to_kindle": "kindle:send",
     "library_update_metadata": "library:edit",
+    "library_preview_metadata": "library:edit",
+    "library_update_metadata_batch": "library:edit",
     "library_update_cover": "library:edit",
     "library_manage_shelves": "library:organize",
     "library_delete_shelf": "library:organize",
