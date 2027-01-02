@@ -652,7 +652,8 @@ def build(lib, users, hosts, run_worker=True, *, books_origin="", cwa_cookie="cw
                     len(lengths) == 1
                     and len(offsets) == 1
                     and all(
-                        x.isascii() and x.isdecimal() and len(x) <= 8 for x in [*lengths, *offsets]
+                        x.isascii() and x.isdecimal() and len(x) <= len(str(MAX_IMPORT_BYTES))
+                        for x in [*lengths, *offsets]
                     ),
                     "invalid_input",
                 )

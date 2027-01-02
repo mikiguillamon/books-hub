@@ -6,6 +6,7 @@ import sqlite3
 import ssl
 import tempfile
 from contextlib import asynccontextmanager
+from mmap import mmap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +32,12 @@ def trace(policy="public_https"):
 def transfer(transport=None, limit=len(PDF)):
     library = SimpleNamespace(limit=limit, ledger=SimpleNamespace(root=Path(tempfile.gettempdir())))
     return Transfers(library, (), "public_https", transport)
+
+
+def fetch(client, url, details, audit):
+    with client.fetch(url, details, audit) as (name, data):
+        assert isinstance(data, mmap)
+        return name, data[:]
 
 
 @pytest.mark.parametrize(
@@ -123,7 +130,7 @@ def test_dns_pinning_keeps_tls_name_and_exact_signed_target(monkeypatch, ip):
     monkeypatch.setattr(attachment_http.socket, "getaddrinfo", dns)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", wire)
     audit = trace()
-    assert transfer().fetch(URL, {"name": "", "size": len(PDF)}, audit) == ("attachment.pdf", PDF)
+    assert fetch(transfer(), URL, {"name": "", "size": len(PDF)}, audit) == ("attachment.pdf", PDF)
     assert audit.dns == "resolved" and audit.addresses == "public"
     assert lookups == [("sub-13.region.example.invalid.", 443, {"type": socket.SOCK_STREAM})]
 
@@ -158,7 +165,7 @@ def test_mixed_dns_rejects_all_addresses_before_connecting(monkeypatch, blocked)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_connection)
     audit = trace()
     with pytest.raises(Problem, match="attachment_address_denied"):
-        transfer().fetch(URL, {}, audit)
+        fetch(transfer(), URL, {}, audit)
     assert (audit.phase, audit.dns, audit.addresses) == ("address", "resolved", "denied")
 
 
@@ -169,7 +176,7 @@ def test_dns_failure(monkeypatch):
     monkeypatch.setattr(attachment_http, "_resolve", failure)
     audit = trace()
     with pytest.raises(Problem, match="attachment_dns_failed"):
-        transfer().fetch(URL, {}, audit)
+        fetch(transfer(), URL, {}, audit)
     assert (audit.phase, audit.dns) == ("dns", "failed")
 
 
@@ -185,7 +192,7 @@ def test_never_follows_redirects(destination):
 
     audit = trace()
     with pytest.raises(Problem, match="attachment_redirect_denied"):
-        transfer(httpx.MockTransport(respond)).fetch(URL, {}, audit)
+        fetch(transfer(httpx.MockTransport(respond)), URL, {}, audit)
     assert len(seen) == 1 and audit.redirected and audit.phase == "response"
 
 
@@ -214,7 +221,7 @@ def test_download_response_failures(status, headers, content, details, error):
         lambda req: httpx.Response(status, headers=headers, stream=httpx.ByteStream(content))
     )
     with pytest.raises(Problem, match=error):
-        transfer(mock).fetch(URL, dict(name="attachment.pdf", **details), trace())
+        fetch(transfer(mock), URL, dict(name="attachment.pdf", **details), trace())
 
 
 @pytest.mark.parametrize("advertised", [False, True])
@@ -232,12 +239,12 @@ def test_body_limit_and_temp_cleanup(tmp_path, advertised, delta):
     audit = trace()
     if delta > 0:
         with pytest.raises(Problem, match="file_too_large"):
-            client.fetch(URL, {"name": "attachment.pdf"}, audit)
+            fetch(client, URL, {"name": "attachment.pdf"}, audit)
         assert audit.diagnostic["limit_bytes"] == len(PDF)
         assert audit.diagnostic["received_bytes"] == (0 if advertised else len(payload))
         assert URL not in str(audit.diagnostic)
     else:
-        assert client.fetch(URL, {"name": "attachment.pdf"}, audit) == ("attachment.pdf", payload)
+        assert fetch(client, URL, {"name": "attachment.pdf"}, audit) == ("attachment.pdf", payload)
     assert not list(tmp_path.iterdir())
 
 
@@ -253,7 +260,7 @@ def test_tls_failure_gets_a_distinct_code():
 
     audit = trace()
     with pytest.raises(Problem, match="attachment_tls_failed"):
-        transfer(httpx.MockTransport(fail)).fetch(URL, {}, audit)
+        fetch(transfer(httpx.MockTransport(fail)), URL, {}, audit)
     assert audit.phase == "tls"
 
 
@@ -279,7 +286,7 @@ def test_deadline_and_cleanup_when_stream_stops(monkeypatch):
     mock = httpx.MockTransport(lambda _: httpx.Response(200, stream=Slow()))
     audit = trace()
     with pytest.raises(Problem, match="attachment_timeout"):
-        transfer(mock).fetch(URL, {"name": "attachment.pdf"}, audit)
+        fetch(transfer(mock), URL, {"name": "attachment.pdf"}, audit)
     assert closed and audit.phase == "download"
 
 

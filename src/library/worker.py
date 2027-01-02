@@ -10,7 +10,7 @@ from src.providers import ProviderError
 from .cwa import CWAError
 from .edition import prepare_edition, reading_fingerprint
 from .ingest import InvalidBook, digest, read_quarantined, store, validate
-from .intake import IntakeProblem
+from .intake import IntakeProblem, mapped
 from .kindle import check_attachment, normalized, payload_id, useful_title
 from .kindle_inventory import deletion_preview
 from .ledger import Problem, job, mcp_actor, now, require, transition
@@ -124,15 +124,18 @@ class Worker:
                 else:
                     book = self.lib.clients[owner].get_book(j["data"]["book_id"])
                     self.lib.require_private_book(owner, book)
-                filename, data = self.lib.transfers.fetch(url, j["data"]["transfer"], trace)
-                trace.phase = "admission"
-                error = None
-                if j["kind"] == "cover":
-                    self.stage_cover(j, data)
-                else:
-                    result = self.lib.receive(owner, j["id"], filename, data, agent=True)
-                    error = result["error"]
-                    trace.diagnostic = result.get("diagnostic")
+                with self.lib.transfers.fetch(url, j["data"]["transfer"], trace) as (
+                    filename,
+                    data,
+                ):
+                    trace.phase = "admission"
+                    error = None
+                    if j["kind"] == "cover":
+                        self.stage_cover(j, data[:])
+                    else:
+                        result = self.lib.receive(owner, j["id"], filename, data, agent=True)
+                        error = result["error"]
+                        trace.diagnostic = result.get("diagnostic")
                 trace.record(error, j["id"])
             elif recovery:
                 self.lib.require_upload(owner, j["data"]["library_id"])
@@ -230,12 +233,13 @@ class Worker:
         client = self.lib.clients[owner]
         if "remote" not in d:
             path = self.ledger.root / "staging" / (d["staged"] + "." + d["format"])
-            raw = path.read_bytes()
-            require(digest(raw) == d["staged"], "storage_integrity")
+            with path.open("rb") as stream, mapped(stream) as raw:
+                require(digest(raw) == d["staged"], "storage_integrity")
+                if d["format"] == "epub":
+                    if "edition" in d:
+                        d["reading_hash"] = reading_fingerprint(raw)
+                    d["payload"] = payload_id(raw)
             if d["format"] == "epub":
-                if "edition" in d:
-                    d["reading_hash"] = reading_fingerprint(raw)
-                d["payload"] = payload_id(raw)
                 token = f"{d['library_id']}/{d['payload']}"
                 with self.ledger.tx() as db:
                     if not claim(db, j, "epub_payload", token):

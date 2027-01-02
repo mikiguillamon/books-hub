@@ -1,9 +1,12 @@
 """Byte limits and safe diagnostics shared by the attachment entry points."""
 
+import mmap
+from contextlib import contextmanager
+
 from .ledger import Problem
 
 DEFAULT_IMPORT_BYTES = 30_000_000
-MAX_IMPORT_BYTES = 50_000_000
+MAX_IMPORT_BYTES = 100_000_000
 CHUNK_LIMIT = 4 * 1024 * 1024
 COVER_LIMIT = 5 * 1024 * 1024
 
@@ -19,7 +22,17 @@ ATTACHMENT_ERRORS = {
     "invalid_epub": "validate_the_original_epub",
     "active_epub_content": "use_an_epub_without_active_content",
     "decompression_limit_exceeded": "use_a_book_within_archive_limits",
+    "invalid_zip": "verify_the_archive_or_submit_the_book_directly",
+    "zip_no_supported_book": "submit_an_epub_or_pdf",
+    "zip_multiple_books": "import_each_book_separately_with_library_import_batch",
 }
+
+
+@contextmanager
+def mapped(source):
+    """Keep regular-file transfers seekable and out of the Python heap."""
+    with mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        yield data
 
 
 class IntakeProblem(Problem):

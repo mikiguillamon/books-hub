@@ -9,6 +9,7 @@ import re
 import ssl
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from src.providers.base import FORMATS
 
 from .attachment_http import OriginPolicy, pin
 from .ingest import digest
-from .intake import COVER_LIMIT, IntakeProblem
+from .intake import COVER_LIMIT, MAX_IMPORT_BYTES, IntakeProblem, mapped
 from .ledger import Problem, job, now, require, reserve, transition
 
 TTL = 900
@@ -42,7 +43,7 @@ def filename(name, mime):
             "invalid_filename",
         )
         suffix = Path(name).suffix.lower()[1:]
-        require(suffix in FORMATS, "unsupported_format")
+        require(suffix in FORMATS or suffix == "zip", "unsupported_format")
         require(mime in GENERIC or MIME[mime] == suffix, "mime_mismatch")
         return "attachment." + suffix
     return "attachment." + MIME[mime] if mime in MIME else ""
@@ -200,18 +201,37 @@ class Transfers:
                 transition(db, j, "queued")
         return public(j)
 
+    @contextmanager
     def fetch(self, url, transfer, trace):
         require(url, "attachment_refresh_required")
-        return asyncio.run(self.download(url, transfer, trace))
+        try:
+            body = tempfile.TemporaryFile(dir=self.ledger.root)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            raise IntakeProblem(
+                "storage_quota_exceeded", retryable=True, component="books_hub_storage"
+            ) from None
+        with body:
+            name = asyncio.run(self.download(url, transfer, trace, body))
+            with mapped(body) as data:
+                if not name:
+                    if data[:5] == b"%PDF-":
+                        name = "attachment.pdf"
+                    elif data[:4] == b"PK\x03\x04":
+                        name = "attachment.epub"
+                require(name, "unsupported_format")
+                yield name, data
 
-    async def download(self, value, transfer, trace):
+    async def download(self, value, transfer, trace, body):
         url, host, authority, literal = self.policy.check(value, trace)
         cover = transfer.get("purpose") == "cover"
         limit = min(COVER_LIMIT, self.lib.limit) if cover else self.lib.limit
         size = transfer.get("size")
         details = dict(limit_bytes=limit, declared_bytes=size, received_bytes=0)
         try:
-            async with asyncio.timeout(55):
+            # Scale the total budget for large books. A stalled stream still times out in 10 s.
+            async with asyncio.timeout(55 if limit <= MAX_IMPORT_BYTES // 2 else 110):
                 if self.transport is None:
                     url = url.copy_with(host=await pin(host, literal, trace))
                 trace.phase = "connection"
@@ -264,14 +284,8 @@ class Transfers:
                     else:
                         name = filename(transfer["name"], mime)
                     trace.phase = "download"
-                    data = await self.read_body(response, trace, details, length, transfer)
-                    if not name:
-                        if data.startswith(b"%PDF-"):
-                            name = "attachment.pdf"
-                        elif data.startswith(b"PK\x03\x04"):
-                            name = "attachment.epub"
-                    require(name, "unsupported_format")
-                    return name, data
+                    await self.read_body(response, trace, details, length, transfer, body)
+                    return name
         except IntakeProblem as exc:
             trace.diagnostic = exc.diagnostic
             raise
@@ -299,41 +313,36 @@ class Transfers:
             trace.diagnostic = exc.diagnostic
             raise exc from None
 
-    async def read_body(self, response, trace, details, length, transfer):
+    async def read_body(self, response, trace, details, length, transfer, body):
         checksum = hashlib.sha256()
         limit, size = details["limit_bytes"], details["declared_bytes"]
         try:
-            with tempfile.TemporaryFile(dir=self.ledger.root) as body:
-                async for block in response.aiter_raw():
-                    details["received_bytes"] += len(block)
-                    received = details["received_bytes"]
-                    if received > limit:
-                        raise IntakeProblem("file_too_large", **details)
-                    if size is not None and received > size:
-                        raise IntakeProblem("file_size_mismatch", **details)
-                    if length is not None and received > length:
-                        raise IntakeProblem(
-                            "download_failed",
-                            retryable=True,
-                            reason="invalid_response_size",
-                            **details,
-                        )
-                    checksum.update(block)
-                    body.write(block)
-                trace.phase = "file"
+            async for block in response.aiter_raw():
+                details["received_bytes"] += len(block)
                 received = details["received_bytes"]
-                if length is not None and received < length:
-                    raise IntakeProblem("download_truncated", retryable=True, **details)
-                if size is not None and received != size:
+                if received > limit:
+                    raise IntakeProblem("file_too_large", **details)
+                if size is not None and received > size:
                     raise IntakeProblem("file_size_mismatch", **details)
-                if not received:
+                if length is not None and received > length:
                     raise IntakeProblem(
-                        "download_failed", retryable=True, reason="empty_body", **details
+                        "download_failed", retryable=True, reason="invalid_response_size", **details
                     )
-                if transfer.get("sha256") not in (None, checksum.hexdigest()):
-                    raise IntakeProblem("checksum_mismatch", **details)
-                body.seek(0)
-                return body.read()
+                checksum.update(block)
+                body.write(block)
+            trace.phase = "file"
+            received = details["received_bytes"]
+            if length is not None and received < length:
+                raise IntakeProblem("download_truncated", retryable=True, **details)
+            if size is not None and received != size:
+                raise IntakeProblem("file_size_mismatch", **details)
+            if not received:
+                raise IntakeProblem(
+                    "download_failed", retryable=True, reason="empty_body", **details
+                )
+            if transfer.get("sha256") not in (None, checksum.hexdigest()):
+                raise IntakeProblem("checksum_mismatch", **details)
+            body.flush()
         except OSError as exc:
             if exc.errno in (errno.ENOSPC, errno.EDQUOT):
                 raise IntakeProblem(
@@ -369,6 +378,7 @@ class Transfers:
             path = self.folder / ident
             if j["state"] != "awaiting_file":
                 return dict(public(j), offset=size if "staged" in j["data"] else None)
+            bound_size(size, self.lib.limit)
             current = path.stat().st_size if path.exists() else 0
             if offset is None:
                 return dict(public(j), offset=current, size=size)
@@ -391,13 +401,15 @@ class Transfers:
                     current += len(payload)
                 if current < size:
                     return dict(public(j), offset=current, size=size)
-                output.seek(0)
-                contents = output.read(size + 1)
-            if len(contents) != size or digest(contents) != transfer["sha256"]:
-                path.unlink()
-                raise Problem("checksum_mismatch")
-            self.lib.require_upload(grant.owner, j["data"]["library_id"])
-            result = self.lib.receive(grant.owner, ident, transfer["name"], contents, agent=True)
+                require(os.fstat(output.fileno()).st_size == size, "storage_integrity")
+                with mapped(output) as contents:
+                    if digest(contents) != transfer["sha256"]:
+                        path.unlink()
+                        raise Problem("checksum_mismatch")
+                    self.lib.require_upload(grant.owner, j["data"]["library_id"])
+                    result = self.lib.receive(
+                        grant.owner, ident, transfer["name"], contents, agent=True
+                    )
             if result["state"] != "awaiting_file":
                 path.unlink(missing_ok=True)
             return dict(result, offset=current, size=size)

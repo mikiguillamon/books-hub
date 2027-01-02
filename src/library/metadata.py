@@ -1,11 +1,11 @@
 """Conservative suggestions from validated EPUB metadata and existing catalogue data."""
 
-import io
 import re
 import unicodedata
 from decimal import Decimal
 from zipfile import ZipFile
 
+from .ingest import zip_stream
 from .kindle import package
 
 
@@ -23,7 +23,7 @@ def _position(value):
 
 
 def epub_series(data):
-    with ZipFile(io.BytesIO(data)) as archive:
+    with ZipFile(zip_stream(data)) as archive:
         _, root = package(archive)
         metadata = root.find("{*}metadata")
         if metadata is None:

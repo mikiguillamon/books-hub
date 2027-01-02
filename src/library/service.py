@@ -3,11 +3,14 @@
 import errno
 import re
 import secrets
+from contextlib import ExitStack
 from email.utils import make_msgid
 from pathlib import Path
+from threading import Lock
 
 from src.providers.manager import Manager
 
+from .book_zip import unpack_book
 from .edition import prepare_edition
 from .ingest import (
     EPUB_REPAIR_REVISION,
@@ -38,6 +41,7 @@ def public(j):
     data = j["data"]
     allowed = {
         "book_id",
+        "archive_sha256",
         "library_id",
         "device_id",
         "sha256",
@@ -136,6 +140,7 @@ class Library:
         self.ledger, self.clients, self.catalogs = ledger, clients, catalogs
         self.mailer, self.url, self.limit = mailer, url.rstrip("/"), limit
         self.owner_library_id = owner_library_id
+        self.admission = Lock()
         self.grants = {}
         self.provider_admins = set()
         default = (
@@ -449,6 +454,7 @@ class Library:
                 )
             transition(db, j, "receiving")
         fmt = Path(filename).suffix.lower()[1:]
+        input_size = len(data)
         meta = j["data"]
         meta.update(
             source=meta.get("provider", "folder") if folder else "upload",
@@ -456,75 +462,26 @@ class Library:
             format=fmt,
         )
         try:
-            try:
-                repairs = []
-                if agent and fmt == "epub":
-                    cleaned, meta["quality"] = prepare_edition(data, {}, self.limit)
-                    meta["edition"] = {"format": fmt}
-                elif "edition" in meta and fmt == "epub":
-                    require(fmt == meta["edition"]["format"], "invalid_document")
-                    cleaned, meta["quality"] = prepare_edition(data, meta["edition"], self.limit)
-                else:
-                    if "edition" in meta:
-                        require(fmt == meta["edition"]["format"], "invalid_document")
-                    cleaned = validate(data, fmt, self.limit, repairs=repairs)
-                repairs = meta.get("quality", {}).get("repairs", repairs)
-                if repairs:
-                    meta["repairs"] = repairs
-            except InvalidBook as exc:
-                store(self.ledger.root, "quarantine", data, "blocked")
-                with self.ledger.tx() as db:
-                    error = "invalid_document"
-                    if agent:
-                        meta["error_phase"] = "admission"
-                        if isinstance(exc, ArchiveLimitExceeded):
-                            error = "decompression_limit_exceeded"
-                        elif isinstance(exc, ActiveBookContent):
-                            error = "active_epub_content"
-                        elif fmt == "epub":
-                            error = "invalid_epub"
-                        if error != "invalid_document":
-                            meta["diagnostic"] = IntakeProblem(
-                                error,
-                                component="books_hub_admission",
-                                received_bytes=len(data),
-                                limit_bytes=self.limit,
-                            ).diagnostic
-                    transition(db, j, "quarantined", error)
-                return public(j)
-            store(self.ledger.root, "originals", data, fmt)
-            store(self.ledger.root, "staging", cleaned, fmt)
-            if self.owner_library_id is not None and fmt == "epub":
-                meta["embedded_series"] = epub_series(cleaned)
-            meta.update(
-                staged=digest(cleaned),
-                repaired=meta.get("quality", {}).get("repaired", data != cleaned),
-            )
-            with self.ledger.tx() as db:
-                quality = meta.get("quality", {})
-                if {"language_mismatch", "isbn_mismatch"}.intersection(
-                    quality.get("warnings", [])
-                ) or (
-                    "wish" in meta
-                    and quality
-                    and not meta["edition"].get("isbn")
-                    and normalized(meta["edition"]["title"]) != normalized(quality["title"])
-                ):
-                    transition(db, j, "review", "edition_mismatch")
-                elif claim(db, j, "import", f"{meta['library_id']}/{meta['sha256']}"):
-                    transition(
-                        db,
-                        j,
-                        "review" if meta.get("review_requested") else "queued",
-                        "review_requested" if meta.get("review_requested") else None,
-                    )
+            with self.admission, ExitStack() as resources:
+                if agent and fmt == "zip":
+                    try:
+                        fmt, data = resources.enter_context(
+                            unpack_book(data, self.limit, self.ledger.root)
+                        )
+                    except IntakeProblem as exc:
+                        meta.update(diagnostic=exc.diagnostic, error_phase="admission")
+                        with self.ledger.tx() as db:
+                            transition(db, j, "failed", exc.code)
+                        return public(j)
+                    meta.update(archive_sha256=meta["sha256"], sha256=digest(data), format=fmt)
+                return self._admit_received(j, fmt, data, agent)
         except OSError as exc:
             if agent and exc.errno in (errno.ENOSPC, errno.EDQUOT):
                 problem = IntakeProblem(
                     "storage_quota_exceeded",
                     retryable=True,
                     component="books_hub_storage",
-                    received_bytes=len(data),
+                    received_bytes=input_size,
                     limit_bytes=self.limit,
                 )
                 meta.update(diagnostic=problem.diagnostic, error_phase="admission")
@@ -535,6 +492,70 @@ class Library:
             with self.ledger.tx() as db:
                 transition(db, j, "failed", "storage_failure")
             raise Problem("storage_failure") from None
+
+    def _admit_received(self, j, fmt, data, agent):
+        meta = j["data"]
+        try:
+            repairs = []
+            if agent and fmt == "epub":
+                cleaned, meta["quality"] = prepare_edition(data, {}, self.limit)
+                meta["edition"] = {"format": fmt}
+            elif "edition" in meta and fmt == "epub":
+                require(fmt == meta["edition"]["format"], "invalid_document")
+                cleaned, meta["quality"] = prepare_edition(data, meta["edition"], self.limit)
+            else:
+                if "edition" in meta:
+                    require(fmt == meta["edition"]["format"], "invalid_document")
+                cleaned = validate(data, fmt, self.limit, repairs=repairs)
+            repairs = meta.get("quality", {}).get("repairs", repairs)
+            if repairs:
+                meta["repairs"] = repairs
+        except InvalidBook as exc:
+            store(self.ledger.root, "quarantine", data, "blocked")
+            with self.ledger.tx() as db:
+                error = "invalid_document"
+                if agent:
+                    meta["error_phase"] = "admission"
+                    if isinstance(exc, ArchiveLimitExceeded):
+                        error = "decompression_limit_exceeded"
+                    elif isinstance(exc, ActiveBookContent):
+                        error = "active_epub_content"
+                    elif fmt == "epub":
+                        error = "invalid_epub"
+                    if error != "invalid_document":
+                        meta["diagnostic"] = IntakeProblem(
+                            error,
+                            component="books_hub_admission",
+                            received_bytes=len(data),
+                            limit_bytes=self.limit,
+                        ).diagnostic
+                transition(db, j, "quarantined", error)
+            return public(j)
+        store(self.ledger.root, "originals", data, fmt)
+        store(self.ledger.root, "staging", cleaned, fmt)
+        if self.owner_library_id is not None and fmt == "epub":
+            meta["embedded_series"] = epub_series(cleaned)
+        staged = meta["sha256"] if cleaned is data else digest(cleaned)
+        meta.update(
+            staged=staged,
+            repaired=meta.get("quality", {}).get("repaired", staged != meta["sha256"]),
+        )
+        with self.ledger.tx() as db:
+            quality = meta.get("quality", {})
+            if {"language_mismatch", "isbn_mismatch"}.intersection(quality.get("warnings", [])) or (
+                "wish" in meta
+                and quality
+                and not meta["edition"].get("isbn")
+                and normalized(meta["edition"]["title"]) != normalized(quality["title"])
+            ):
+                transition(db, j, "review", "edition_mismatch")
+            elif claim(db, j, "import", f"{meta['library_id']}/{meta['sha256']}"):
+                transition(
+                    db,
+                    j,
+                    "review" if meta.get("review_requested") else "queued",
+                    "review_requested" if meta.get("review_requested") else None,
+                )
         return public(j)
 
     def send(

@@ -310,7 +310,8 @@ TOOLS.update(
         "library_import_file": (
             ImportFile,
             "Importa un adjunto de un cliente MCP por referencia temporal HTTPS. "
-            "Devuelve job_id. Si se solicita renovar el adjunto, repite con la misma clave.",
+            "Admite un ZIP con un único EPUB o PDF. Devuelve job_id. "
+            "Si se solicita renovar el adjunto, repite con la misma clave.",
         ),
         "library_import_batch": (
             ImportBatch,
@@ -319,11 +320,12 @@ TOOLS.update(
         "library_import_from_url": (
             ImportURL,
             "Importa un archivo autorizado de un origen HTTPS permitido por la política. "
-            "Requiere la referencia estable, el tamaño y SHA-256 del archivo.",
+            "Admite un ZIP con un único EPUB o PDF. Requiere la referencia estable, el tamaño y SHA-256.",
         ),
         "library_upload_begin": (
             UploadBegin,
             "Reserva una subida binaria privada y reanudable con tamaño y SHA-256. "
+            "Admite un ZIP con un único EPUB o PDF. "
             "Devuelve la ruta relativa para GET/PATCH y el límite de fragmento.",
         ),
         "library_get_stats": (

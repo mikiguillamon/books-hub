@@ -1,7 +1,6 @@
 """Last checks on an already validated attachment, before reserving delivery."""
 
 import hashlib
-import io
 import posixpath
 import re
 import unicodedata
@@ -10,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from defusedxml.ElementTree import fromstring
 
+from .ingest import zip_stream
 from .ledger import require
 
 SEND_TO_KINDLE_WEB = "https://www.amazon.es/sendtokindle"
@@ -58,19 +58,20 @@ def package(archive):
 
 def payload_id(content):
     """Ignore ZIP order, timestamps and OPF changes. Include text and illustrations."""
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+    with zipfile.ZipFile(zip_stream(content)) as archive:
         path, _ = package(archive)
         payload = hashlib.sha256()
         for name in sorted(archive.namelist()):
             if name in (path, "mimetype") or name.startswith("META-INF/") or name.endswith("/"):
                 continue
-            payload.update(hashlib.sha256(archive.read(name)).digest())
+            with archive.open(name) as part:
+                payload.update(hashlib.file_digest(part, "sha256").digest())
         return payload.hexdigest()
 
 
 def check_attachment(content, book):
     """Both EPUB 2 and EPUB 3 need a declared, locally embedded cover."""
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+    with zipfile.ZipFile(zip_stream(content)) as archive:
         opf, root = package(archive)
         metadata = root.find("{*}metadata")
         require(metadata is not None, "check_metadata")
