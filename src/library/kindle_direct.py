@@ -1,6 +1,7 @@
 """Use an existing Send to Kindle session with the pinned client in a bounded process."""
 
 import json
+import logging
 import re
 import select
 import socket
@@ -23,11 +24,15 @@ SESSION_LIMIT = 24 * 1024
 SEND_LIMIT = 100_000_000
 TARGET_LIMIT = 50
 SIGNIN_WINDOW = 600
+LOGGER = logging.getLogger(__name__)
 SIGNIN_ERRORS = frozenset(
     {
         "kindle_direct_exchange_rejected",
         "kindle_direct_registration_rejected",
         "kindle_direct_amazon_unavailable",
+        "kindle_direct_exchange_response",
+        "kindle_direct_registration_response",
+        "kindle_direct_client_session_invalid",
         "kindle_direct_signin_failed",
     }
 )
@@ -55,46 +60,48 @@ class KindleDirect:
             if old := self.pending.pop(owner, None):
                 old[1].kill()
                 old[1].communicate()
-            process = subprocess.Popen(
-                [sys.executable, "-m", "src.library.kindle_direct", "signin"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                env={},
-            )
+            process = None
             try:
-                require(
-                    select.select([process.stdout], [], [], 5)[0], "kindle_direct_signin_failed"
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "src.library.kindle_direct", "signin"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    env={},
                 )
+                require(select.select([process.stdout], [], [], 5)[0], "kindle_direct_start_failed")
                 url = json.loads(process.stdout.readline(8192))["url"]
                 sign_in = urlsplit(url)
                 require(
                     sign_in.scheme == "https"
                     and sign_in.netloc in ("www.amazon.com", "www.amazon.es")
                     and not sign_in.fragment,
-                    "kindle_direct_signin_failed",
+                    "kindle_direct_start_failed",
                 )
                 return_to = parse_qs(sign_in.query)["openid.return_to"][0]
                 expected_redirect = urlsplit(return_to)
                 require(
                     expected_redirect.scheme == "https"
                     and expected_redirect.netloc in ("www.amazon.com", "www.amazon.es"),
-                    "kindle_direct_signin_failed",
+                    "kindle_direct_start_failed",
                 )
                 self.pending[owner] = (browser_session, process, expected_redirect)
                 self.last_signin_error.pop(owner, None)
                 return url
-            except ValueError, KeyError, OSError, Problem:
-                process.kill()
-                process.communicate()
-                raise Problem("kindle_direct_signin_failed") from None
+            except ValueError, TypeError, KeyError, IndexError, OSError, Problem:
+                if process is not None:
+                    process.kill()
+                    process.communicate()
+                LOGGER.warning("kindle_direct_start_failed")
+                raise Problem("kindle_direct_start_failed") from None
 
     def finish_signin(self, owner, browser_session, url):
         try:
             self._finish_signin(owner, browser_session, url)
         except Problem as exc:
             self.last_signin_error[owner] = exc.code
+            LOGGER.warning("kindle_direct_signin_failed code=%s", exc.code)
             raise
         self.last_signin_error.pop(owner, None)
 
@@ -125,7 +132,7 @@ class KindleDirect:
             self.pending.pop(owner)
         try:
             raw, _ = process.communicate(json.dumps(url) + "\n", timeout=40)
-            require(process.returncode == 0, "kindle_direct_signin_failed")
+            require(process.returncode == 0, "kindle_direct_worker_failed")
             require(raw.strip(), "kindle_direct_signin_expired")
         except subprocess.TimeoutExpired:
             process.kill()
@@ -134,19 +141,19 @@ class KindleDirect:
         except OSError, subprocess.SubprocessError:
             process.kill()
             process.communicate()
-            raise Problem("kindle_direct_signin_failed") from None
+            raise Problem("kindle_direct_worker_failed") from None
         try:
             response = json.loads(raw)
         except ValueError:
-            raise Problem("kindle_direct_signin_failed") from None
-        require(isinstance(response, dict), "kindle_direct_signin_failed")
+            raise Problem("kindle_direct_worker_failed") from None
+        require(isinstance(response, dict), "kindle_direct_worker_failed")
         if error := response.get("error"):
             require(
-                isinstance(error, str) and error in SIGNIN_ERRORS, "kindle_direct_signin_failed"
+                isinstance(error, str) and error in SIGNIN_ERRORS, "kindle_direct_worker_failed"
             )
             raise Problem(error)
         session = response.get("session")
-        require(isinstance(session, str), "kindle_direct_signin_failed")
+        require(isinstance(session, str), "kindle_direct_worker_failed")
         self.connect(owner, session.encode())
 
     def _invoke(self, operation, info, timeout):
@@ -287,19 +294,35 @@ def _process(operation, payload):
 
 def _signin_error(exc):
     cause = exc.__cause__ or exc
+    stage = next(
+        (
+            frame.f_code.co_name
+            for frame, _ in walk_tb(exc.__traceback__)
+            if frame.f_globals.get("__name__") == "stkclient.api"
+            and frame.f_code.co_name in ("token_exchange", "register_device_with_token")
+        ),
+        "",
+    )
     if isinstance(cause, HTTPError):
         if cause.code == 429 or cause.code >= 500:
             return "kindle_direct_amazon_unavailable"
         if 400 <= cause.code < 500:
-            for frame, _ in walk_tb(exc.__traceback__):
-                if frame.f_globals.get("__name__") != "stkclient.api":
-                    continue
-                if frame.f_code.co_name == "token_exchange":
-                    return "kindle_direct_exchange_rejected"
-                if frame.f_code.co_name == "register_device_with_token":
-                    return "kindle_direct_registration_rejected"
+            if stage == "token_exchange":
+                return "kindle_direct_exchange_rejected"
+            if stage == "register_device_with_token":
+                return "kindle_direct_registration_rejected"
     elif isinstance(cause, (URLError, TimeoutError, OSError)):
         return "kindle_direct_amazon_unavailable"
+    if stage == "token_exchange":
+        return "kindle_direct_exchange_response"
+    if stage == "register_device_with_token":
+        return "kindle_direct_registration_response"
+    if any(
+        frame.f_globals.get("__name__") == "stkclient.signer"
+        and frame.f_code.co_name == "from_device_info"
+        for frame, _ in walk_tb(exc.__traceback__)
+    ):
+        return "kindle_direct_client_session_invalid"
     return "kindle_direct_signin_failed"
 
 

@@ -1,4 +1,5 @@
 import json
+import re
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
@@ -9,8 +10,10 @@ from urllib.parse import urlsplit
 
 import pytest
 from cryptography.fernet import Fernet
-from stkclient import api
+from starlette.testclient import TestClient
+from stkclient import OAuth2, api
 
+from src.app import Identity, build
 from src.library.kindle_direct import KindleDirect, _process, _signin_error
 from src.library.ledger import Ledger, Problem, job, transition
 from src.library.service import Library
@@ -214,6 +217,72 @@ def test_finish_reports_expired_process_without_submitting_the_code(library):
     status = lib.kindle_direct.status(1)
     assert status["last_signin_error"] == "kindle_direct_signin_expired"
     assert "synthetic-return" not in repr(status)
+
+
+def test_panel_renders_amazon_link_after_authenticated_post(library, monkeypatch):
+    lib, _ = library
+    panel = "https://books.example.invalid"
+    identity = Identity(
+        name="reader", cwa_id=1, password="synthetic", panel="p" * 32, read="r" * 32
+    )
+    app = build(lib, [identity], ["books.example.invalid"], run_worker=False)
+    link = "https://www.amazon.com/ap/signin?synthetic=1&test=2"
+    begin = Mock(return_value=link)
+    monkeypatch.setattr(lib.kindle_direct, "begin_signin", begin)
+    with TestClient(app, base_url=panel, headers={"Origin": panel}) as client:
+        page = client.post("/control", data={"action": "login", "key": identity.panel})
+        csrf = re.search(r'name="csrf" value="([a-f0-9]+)"', page.text)[1]
+        data = {"action": "kindle_direct_begin", "csrf": csrf}
+        assert link.split("?")[0] not in page.text
+        denied = client.post("/control", data=data | {"csrf": "wrong"})
+        assert denied.status_code == 400
+        begin.assert_not_called()
+        result = client.post("/control", data=data, follow_redirects=False)
+        assert result.status_code == 200 and "location" not in result.headers
+        assert result.headers["cache-control"] == "no-store"
+        assert "form-action 'self'" in result.headers["content-security-policy"]
+        assert '<details id="kindle" open' in result.text
+        assert (
+            'href="https://www.amazon.com/ap/signin?synthetic=1&amp;test=2" '
+            'target="_blank" rel="noopener noreferrer"'
+        ) in result.text
+        assert 'name="redirect" type="password"' in result.text
+        begin.assert_called_once_with(1, csrf)
+        assert "www.amazon.com/ap/signin" not in client.get("/control").text
+
+
+@pytest.mark.parametrize(
+    ("responses", "code"),
+    [
+        ([b'{"error":"synthetic private detail"}'], "kindle_direct_exchange_response"),
+        (
+            [b'{"access_token":"synthetic-token"}', b"<response><error /> </response>"],
+            "kindle_direct_registration_response",
+        ),
+    ],
+)
+def test_signin_sdk_incomplete_success_response_identifies_stage(monkeypatch, responses, code):
+    monkeypatch.setattr(
+        "stkclient.api.urllib.request.urlopen",
+        Mock(side_effect=[BytesIO(response) for response in responses]),
+    )
+    with pytest.raises((KeyError, TypeError)) as raised:
+        OAuth2().create_client(CALLBACK)
+    assert _signin_error(raised.value) == code
+
+
+def test_worker_failure_does_not_log_its_output(library, caplog):
+    lib, invoke = library
+    process = Mock(returncode=1)
+    process.poll.return_value = None
+    process.communicate.return_value = ("synthetic-private-output", None)
+    lib.kindle_direct.pending[1] = ("same-browser", process, urlsplit(RETURN_TO))
+    with pytest.raises(Problem, match="kindle_direct_worker_failed"):
+        lib.kindle_direct.finish_signin(1, "same-browser", CALLBACK)
+    assert not invoke.called
+    assert "kindle_direct_worker_failed" in caplog.text
+    assert "synthetic-private-output" not in caplog.text
+    assert "synthetic-return" not in caplog.text
 
 
 @pytest.mark.parametrize(
