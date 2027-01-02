@@ -211,6 +211,9 @@ def test_finish_reports_expired_process_without_submitting_the_code(library):
         lib.kindle_direct.finish_signin(1, "same-browser", CALLBACK)
     process.communicate.assert_called_once_with()
     assert not invoke.called and 1 not in lib.kindle_direct.pending
+    status = lib.kindle_direct.status(1)
+    assert status["last_signin_error"] == "kindle_direct_signin_expired"
+    assert "synthetic-return" not in repr(status)
 
 
 @pytest.mark.parametrize(

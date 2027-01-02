@@ -44,6 +44,7 @@ class KindleDirect:
         self.enabled = enabled and bool(key)
         self.cipher = Fernet(key) if self.enabled else None
         self.pending = {}
+        self.last_signin_error = {}
         self.lock = Lock()
 
     def begin_signin(self, owner, browser_session):
@@ -82,6 +83,7 @@ class KindleDirect:
                     "kindle_direct_signin_failed",
                 )
                 self.pending[owner] = (browser_session, process, expected_redirect)
+                self.last_signin_error.pop(owner, None)
                 return url
             except ValueError, KeyError, OSError, Problem:
                 process.kill()
@@ -89,6 +91,14 @@ class KindleDirect:
                 raise Problem("kindle_direct_signin_failed") from None
 
     def finish_signin(self, owner, browser_session, url):
+        try:
+            self._finish_signin(owner, browser_session, url)
+        except Problem as exc:
+            self.last_signin_error[owner] = exc.code
+            raise
+        self.last_signin_error.pop(owner, None)
+
+    def _finish_signin(self, owner, browser_session, url):
         require(self.enabled, "kindle_direct_disabled")
         with self.lock:
             pending = self.pending.get(owner)
@@ -173,7 +183,10 @@ class KindleDirect:
             config = self._read(owner, db)
         if config is not None:
             return {"state": "configured", "max_file_bytes": SEND_LIMIT}
-        return {"state": "needs_session" if self.enabled else "disabled"}
+        result = {"state": "needs_session" if self.enabled else "disabled"}
+        if self.enabled and (error := self.last_signin_error.get(owner)):
+            result["last_signin_error"] = error
+        return result
 
     def connect(self, owner, raw):
         require(self.enabled, "kindle_direct_disabled")
@@ -212,6 +225,7 @@ class KindleDirect:
             if pending := self.pending.pop(owner, None):
                 pending[1].kill()
                 pending[1].communicate()
+            self.last_signin_error.pop(owner, None)
         with self.ledger.tx() as db:
             db.execute("DELETE FROM bridge_settings WHERE name=?", (f"kindle_direct:{owner}",))
 
