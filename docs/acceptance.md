@@ -4,6 +4,8 @@
 
 El adaptador del trabajador admite envío HTTP de EPUB y PDF con `stkclient` 0.3.0. Las pruebas sintéticas cubren custodia cifrada, vinculación de la cuenta, credenciales acotadas, reanudación, deduplicación, preflight y efectos inciertos. El alta y la lectura en dispositivos requieren una prueba con la cuenta del propietario. [Guía del propietario](books-hub-kindle.md#envío-directo-http).
 
+La regresión del alta comprueba que una dirección de retorno válida llega al proceso que conserva la solicitud de inicio de sesión. También distingue una solicitud caducada, un rechazo del intercambio del código, un rechazo al registrar el dispositivo y la indisponibilidad de Amazon. Usa valores sintéticos y comprueba la custodia tras una conexión simulada.
+
 ## Importación MCP de archivos grandes y ZIP de un libro
 
 En Lima, con CWA real y una credencial sintética, una subida binaria de un EPUB ilustrado de 95.609.017 bytes y otra de un PDF de 100.000.000 bytes llegaron a `ready`. Ambos libros aparecieron en el catálogo, con `delivery=none` y la misma referencia al repetir la clave. En la primera prueba, CWA recomprimió un EPUB sintético de píxeles uniformes y la copia superó el umbral de expansión del validador. Se mantuvo ese control y se repitió el ensayo con imágenes sintéticas de baja compresibilidad.
