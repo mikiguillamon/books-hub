@@ -5,10 +5,13 @@ import re
 import select
 import subprocess
 import sys
+from base64 import urlsafe_b64encode
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from .kindle_inventory import account_id
 from .ledger import Problem, require, uid
@@ -19,8 +22,13 @@ TARGET_LIMIT = 50
 
 
 class KindleDirect:
-    def __init__(self, ledger, key="", *, enabled=False):
+    def __init__(self, ledger, key="", *, enabled=False, seed=""):
         self.ledger = ledger
+        if enabled and re.fullmatch(r"[a-zA-Z0-9]{64}", seed):
+            derived = HKDF(
+                algorithm=SHA256(), length=32, salt=None, info=b"books-hub/kindle-direct"
+            ).derive(seed.encode("ascii"))
+            key = urlsafe_b64encode(derived)
         self.enabled = enabled and bool(key)
         self.cipher = Fernet(key) if self.enabled else None
         self.pending = {}

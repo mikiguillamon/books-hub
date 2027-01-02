@@ -137,6 +137,7 @@ class Library:
         attachment_policy=None,
         attachment_transport=None,
         kindle_direct_enabled=False,
+        kindle_direct_seed="",
     ):
         self.manager = Manager(ledger, limit, provider_key, contact, transport)
         self.shared = {}
@@ -144,7 +145,10 @@ class Library:
         self.mailer, self.url, self.limit = mailer, url.rstrip("/"), limit
         self.owner_library_id = owner_library_id
         self.kindle_direct = KindleDirect(
-            ledger, provider_key, enabled=kindle_direct_enabled and owner_library_id is not None
+            ledger,
+            provider_key,
+            enabled=kindle_direct_enabled and owner_library_id is not None,
+            seed=kindle_direct_seed,
         )
         self.admission = Lock()
         self.grants = {}
